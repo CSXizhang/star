@@ -210,7 +210,7 @@ public sealed partial class NormalNativeActionAdapter
         return found;
     }
 
-    private static bool SupportedBlueprint(BuildingData data)
+    internal static bool SupportedBlueprint(BuildingData data)
         => data.Builder == "Robin" && !data.MagicalConstruction && data.BuildDays > 0 && data.BuildCost >= 0;
 
     private static NativeActionStepResult? CheckServiceBudget(IFarmerActor actor, NativeActionRequest request, int cost)

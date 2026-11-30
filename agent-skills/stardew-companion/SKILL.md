@@ -24,6 +24,8 @@ description: 通过 stardew-companion MCP 与玩家一起经营星露谷农场�
 
 从 `query_game` 的具名观察确认现状，按 `submit_work` 的动作 schema 施工。`observe_farm_space` 提供真实坐标、占用和入口；`observe_map_image` 直接返回地图图片，当前要求玩家在该地图，不必为了截图移动玩家。按区域施工，关注建筑入口、通行、材料和现有生产。用 `manage_arrangements.manage_goal` 的 `project` 保存阶段、设计说明、布局和待解决事项，根据实际结果继续或调整。布局预览不等于施工完成；批量部分成功只补剩余部分，尊重玩家指定保留的区域。工具尚不支持的操作如实说明。
 
+室外大工程可用 `observe_farm_space(overview_only=true)` 对照全图的空地、路网、建筑与已建设区域，传 `geometry` 可先预览拟施工范围。按成品需求用 `observe_crafting` 盘点背包和箱子，再用同一几何范围分批施工。最后操作后对照同尺度全景与最新委托，按实际差距继续原工程。
+
 ## 持续生产
 
 - 持续经营保存 active 目标与后续条件，允许行动时接续。

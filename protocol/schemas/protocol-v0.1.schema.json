@@ -2081,6 +2081,8 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "overviewOnly": { "type": "boolean" },
+                    "requiredQuantity": { "type": "integer", "minimum": 1, "maximum": 65536 },
                     "inventorySlot": {
                       "type": "integer",
                       "minimum": 0

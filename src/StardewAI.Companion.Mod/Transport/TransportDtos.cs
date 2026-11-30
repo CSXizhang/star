@@ -506,6 +506,12 @@ public sealed record WaterZoneParameters(
     [JsonPropertyName("region")]
     public SpatialRegion? Region { get; init; }
 
+    [JsonPropertyName("overviewOnly"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OverviewOnly { get; init; }
+
+    [JsonPropertyName("requiredQuantity"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RequiredQuantity { get; init; }
+
     [JsonPropertyName("itemCount")]
     public int? ItemCount { get; init; }
 

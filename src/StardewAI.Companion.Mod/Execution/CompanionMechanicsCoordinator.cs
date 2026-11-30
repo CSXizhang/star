@@ -909,7 +909,7 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
                 try
                 {
                     object space = skillId == "inspect-player-activities" ? InspectPlayerActivities() : skillId == "inspect-location"
-                        ? _observer.InspectLocation(payload.Parameters.LocationId, payload.Parameters.Region is { } region ? new Rectangle(region.X, region.Y, region.Width, region.Height) : null)
+                        ? _observer.InspectLocation(payload.Parameters.LocationId, payload.Parameters.Region is { } region ? new Rectangle(region.X, region.Y, region.Width, region.Height) : null, payload.Parameters.OverviewOnly)
                         : skillId == "inspect-livestock" ? InspectLivestock(payload.Parameters.LocationId)
                         : skillId == "inspect-shop" ? InspectShop(payload.Parameters.ShopId ?? throw new ArgumentException("Shop ID is required."))
                         : skillId == "inspect-route" ? _navigationMachine.PreviewRoute(payload.Parameters.LocationId,
@@ -918,7 +918,9 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
                         : skillId == "inspect-building-services" ? NormalNativeActionAdapter.InspectBuildingServices(payload.Parameters.LocationId)
                         : skillId == "inspect-machines" ? InspectMachinesWithAccess(payload.Parameters.LocationId)
                         : skillId == "inspect-production" ? _observer.InspectProduction(payload.Parameters.LocationId, _actor)
-                        : skillId == "inspect-crafting" ? _observer.InspectCrafting(_actor)
+                        : skillId == "inspect-crafting" ? (payload.Parameters.RequiredQuantity.HasValue
+                            || payload.Parameters.RecipeName != null || payload.Parameters.ItemId != null || payload.Parameters.BuildingType != null
+                            ? FarmMaterialEstimate.Capture(_actor, payload.Parameters) : _observer.InspectCrafting(_actor))
                         : _observer.InspectMapImage(payload.Parameters.LocationId, payload.Parameters.Region is { } imageRegion ? new Rectangle(imageRegion.X, imageRegion.Y, imageRegion.Width, imageRegion.Height) : null);
                     var result = new SkillResultPayload(payload.CommandId, payload.TaskId, "succeeded", 0, 0, 0,
                         _observer.WorldRevision, new(), new SkillResultResources(0, 0, 0), SkillId: skillId,

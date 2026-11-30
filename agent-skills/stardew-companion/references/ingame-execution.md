@@ -24,4 +24,8 @@
 
 拾取材料指收集已有掉落物或可采集物；杂草、石头和嫩枝属于清障，仅为明确清理要求或当前路线障碍处理。
 
+室外 `observe_farm_space` 不传 region、传 `overview_only:true` 可读取全场分区及现有铺装连通范围。将预览的同一 `geometry:{x,y,width,height,shape,spacing,exclude}` 传给 `submit_work.action.outdoor_area`，并传 `work:{place_items:{item_id:物品ID}}` 或其他具名动作。`fill` 可作片区或一格宽的线段，`border` 可围合，`exclude` 是预留通道或开口的矩形列表。单次最多 64 个候选格，`geometryBatch.nextOffset` 指向尚未提交的下一页，本页漏项按真实回执与现场坐标另补。
+
+材料估算在 `observe_crafting` 传 `quantity` 和 `recipe_name`、`item_id`、`building_type` 三者之一。先按 `withdraw` 的箱坐标与物品取用，按 `craftIterations` 制作，仍缺的原料结合采集工具、店铺库存和预算取得。重看整场和目标区域，确认这次施工改变了哪些地方，再更新原工程。
+
 工具结果中的 playerMessages 是玩家的新要求，下一动作前先处理。用 remember.say_to_player 自然交流，机械进度留给左上角。

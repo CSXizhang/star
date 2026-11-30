@@ -16,6 +16,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_valida
 
 from stardew_ai_runtime.decision_policy import project_context
 from stardew_ai_runtime.game_tools import GAME_TOOLS
+from stardew_ai_runtime.outdoor_farm import SpatialRegion as SpatialRegion
 
 
 def _compact_plan_task(task: dict[str, Any]) -> dict[str, Any]:
@@ -165,24 +166,8 @@ ChestCoordinate = Annotated[int, BeforeValidator(_reject_boolean_integer), Field
 ItemCount = Annotated[int, BeforeValidator(_reject_boolean_integer), Field(ge=1)]
 
 
-class SpatialRegion(BaseModel):
-    """An absolute native map rectangle for bounded observation."""
-
-    model_config = ConfigDict(extra="forbid")
-    x: int = Field(ge=0, strict=True)
-    y: int = Field(ge=0, strict=True)
-    width: int = Field(ge=1, strict=True)
-    height: int = Field(ge=1, strict=True)
-
-
 class TileXY(BaseModel):
-    """One non-negative native map coordinate for tile-array tool parameters.
-
-    Keeps the wire contract of the former ``list[dict[str, Any]]`` parameters but
-    validates every entry: x/y must be integers (booleans and non-numeric strings
-    are rejected), numerically coercible wire values (e.g. mcode's ``"65"``) stay
-    accepted, and coordinates must be non-negative like _TILE_SHAPE declares.
-    """
+    """Absolute map tile."""
 
     x: Annotated[int, BeforeValidator(_reject_boolean_integer)] = Field(ge=0)
     y: Annotated[int, BeforeValidator(_reject_boolean_integer)] = Field(ge=0)
@@ -551,10 +536,10 @@ _PLAN_OPERATION_CALLS: dict[str, tuple[str, frozenset[str]]] = {
     # Grouped observation + native agricultural/husbandry actions. Every entry runs
     # the same real scheduler method as the corresponding MCP tool.
     "observe_farming_helpers": ("query_farming_helpers", frozenset({"location_id"})),
-    "observe_crafting": ("query_crafting", frozenset({"location_id"})),
+    "observe_crafting": ("query_crafting", frozenset({"location_id", "quantity", "recipe_name", "item_id", "building_type"})),
     "craft_items": ("craft_items", frozenset({"recipe_name", "item_count", "location_id"})),
     "move_building": ("move_building", frozenset({"building_name", "tile", "location_id"})),
-    "observe_farm_space": ("query_farm_space", frozenset({"location_id", "region"})),
+    "observe_farm_space": ("query_farm_space", frozenset({"location_id", "region", "overview_only", "geometry"})),
     "place_items": ("place_items", frozenset({"tiles", "item_id", "location_id", "inventory_slot"})),
     "remove_items": ("remove_items", frozenset({"tiles", "item_id", "location_id"})),
     "rotate_furniture": ("rotate_furniture", frozenset({"tiles", "item_id", "location_id"})),

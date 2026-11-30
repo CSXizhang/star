@@ -6,6 +6,7 @@ from mcp.server.fastmcp import Image
 from mcp.types import CallToolResult
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from .outdoor_farm import GEOMETRY_GROUND, OutdoorGeometry
 from .turn_context import compact_action_result
 
 GAME_TOOLS = frozenset({"get_status", "query_game", "submit_work", "manage_arrangements",
@@ -64,16 +65,24 @@ def operation_description(declaration, *, full=False):
 
 
 def register_game_tools(mcp, implementations, declarations, operations, *, execute_action):
-    def model(label, names):
+    def model(label, names, *, area_work=False):
         fields = {}
         for name in sorted(names):
             if name not in declarations:
                 continue
             source = declarations[name].fn_metadata.arg_model
-            arguments = create_model(label + name, __config__=ConfigDict(extra="forbid"), **{
-                key: (field.annotation, deepcopy(field)) for key, field in source.model_fields.items()})
-            description = operation_description(declarations[name])
+            parameters = {key: (field.annotation, deepcopy(field)) for key, field in source.model_fields.items()}
+            if area_work:
+                parameters = {k: v for k, v in parameters.items() if k not in {"tiles", "location_id", "detail"}}
+            arguments = create_model(label + name, __config__=ConfigDict(extra="forbid"), **parameters)
+            description = None if area_work else operation_description(declarations[name])
             fields[name] = (arguments | None, Field(default=None, description=description))
+        if label == "GameAction":
+            work = model("OutdoorWork", GEOMETRY_GROUND.keys() & set(names), area_work=True)
+            area = create_model("OutdoorArea", __config__=ConfigDict(extra="forbid"),
+                                geometry=(OutdoorGeometry, ...), work=(work, ...))
+            fields["outdoor_area"] = (area | None, Field(default=None,
+                description="Execute one Farm work operation on a line, rectangle, spaced grid or perimeter. One page per call."))
         return create_model(label, __base__=OneOperation, **fields)
 
     queries = {name for name in declarations if name.startswith(("query_", "observe_"))
@@ -111,6 +120,10 @@ def register_game_tools(mcp, implementations, declarations, operations, *, execu
         infer personal output or remaining work solely from inventory differences.
         """
         name, args = action.selected()
+        if name == "outdoor_area":
+            area = action.outdoor_area
+            name, args = area.work.selected()
+            args["geometry"] = area.geometry.model_dump()
         return compact_action_result(await execute_action(name, args), detail=bool(args.get("detail")))
     submit_work.__annotations__ = {"action": Action, "return": dict[str, Any]}
 

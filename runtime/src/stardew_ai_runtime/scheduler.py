@@ -3308,11 +3308,23 @@ class CompanionScheduler:
             "saveId": client.save_id or snap.get("saveId", "unknown"),
         }
 
-    async def query_crafting(self, location_id: str = "Farm") -> dict[str, Any]:
+    async def query_crafting(self, location_id: str = "Farm", *, quantity: int | None = None,
+                             recipe_name: str | None = None, item_id: str | None = None,
+                             building_type: str | None = None) -> dict[str, Any]:
         """Known native recipes and craftable quantities from companion materials."""
-        result = await self._execute_native_action("inspect-crafting", {"locationId": location_id}, tiles=[])
+        params = {"locationId": location_id}
+        selectors = {k: v for k, v in (("recipeName", recipe_name), ("itemId", item_id),
+                                       ("buildingType", building_type)) if v is not None}
+        if selectors or quantity is not None:
+            if (len(selectors) != 1 or location_id != "Farm" or type(quantity) is not int
+                    or not 1 <= quantity <= 65536 or not all(isinstance(v, str) and v.strip() for v in selectors.values())):
+                raise PolicyViolationError("Farm material quote needs quantity 1..65536 and exactly one recipe_name, item_id or building_type")
+            params.update(requiredQuantity=quantity, **selectors)
+        result = await self._execute_native_action("inspect-crafting", params, tiles=[])
         details = result.get("details") or {}
         if isinstance(details, dict) and isinstance(details.get("crafting"), dict):
+            if quantity is not None and details["crafting"].get("quantity") != quantity:
+                raise SchedulerError("Native response did not confirm the requested material estimate")
             return details["crafting"]
         raise SchedulerError(str(result.get("error") or result.get("message") or "Native crafting observation unavailable"))
 
@@ -3409,18 +3421,40 @@ class CompanionScheduler:
         if region["x"] < 0 or region["y"] < 0 or region["width"] < 1 or region["height"] < 1:
             raise PolicyViolationError("region must have non-negative origin and positive dimensions")
 
-    async def query_farm_space(self, location_id: str = "Farm", region: dict[str, int] | None = None) -> dict[str, Any]:
+    async def query_farm_space(self, location_id: str = "Farm", region: dict[str, int] | None = None,
+                               *, overview_only: bool = False, geometry=None) -> dict[str, Any]:
         """On-demand full native map; never included in routine snapshots/context."""
+        from .outdoor_farm import OutdoorGeometry, summarize_layout
+        if geometry is not None:
+            if region is not None or location_id != "Farm":
+                raise PolicyViolationError("A Farm placement preview takes bounds from geometry")
+            geometry = OutdoorGeometry.model_validate(geometry)
+            region, overview_only = geometry.bounds, True
         if not isinstance(location_id, str) or not location_id.strip():
             raise PolicyViolationError("location_id must be a non-empty string")
         parameters: dict[str, Any] = {"locationId": location_id.strip()}
         if region is not None:
             self._validate_spatial_region(region)
             parameters["region"] = dict(region)
+        if overview_only:
+            parameters["overviewOnly"] = True
         result = await self._execute_native_action("inspect-location", parameters, tiles=[])
         details = result.get("details") or {}
         if isinstance(details, dict) and isinstance(details.get("farmSpace"), dict):
             space = dict(details["farmSpace"])
+            layers = space.pop("outdoorLayers", None)
+            if layers is not None:
+                space = {"outdoorOverview": summarize_layout(space, layers), **space}
+            if overview_only:
+                if "outdoorOverview" not in space:
+                    raise SchedulerError("Native outdoor farm layers unavailable")
+                overview = space["outdoorOverview"]
+                view = {"locationId": space["locationId"], "outdoorOverview": overview}
+                if geometry is not None:
+                    _, preview = geometry.batch(overview, "place_items")
+                    preview["candidateTiles"] = preview.pop("submittedTiles")
+                    return {"placementPreview": preview, **view}
+                return view
             occupants = space.get("occupants")
             if isinstance(occupants, list):
                 limit = 128 if region is None else 512
@@ -3463,7 +3497,7 @@ class CompanionScheduler:
 
     async def _layout_items(self, skill_id, tiles, item_id, location_id,
                             timeout_seconds, task_id, command_id, *, inventory_slot=None) -> dict[str, Any]:
-        validated = validate_action_tiles(tiles)
+        validated = validate_action_tiles(tiles, preserve_order=skill_id == "place-items")
         if not isinstance(item_id, str) or not item_id.strip():
             raise PolicyViolationError("item_id must identify the exact native item")
         if not isinstance(location_id, str) or not location_id.strip():

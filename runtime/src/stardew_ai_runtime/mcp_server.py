@@ -154,6 +154,7 @@ from stardew_ai_runtime.mcp_contract import (
 )
 from stardew_ai_runtime.mcp_native_tools import register_native_tools
 from stardew_ai_runtime.native_capabilities import CapabilityError, NativeCapabilityStore
+from stardew_ai_runtime.outdoor_farm import OutdoorGeometry, review_region
 from stardew_ai_runtime.plan_executor import (
     PlanExecutor,
 )
@@ -2601,16 +2602,38 @@ def create_mcp_server(
         scope = lease.get("goalScope") or state.decision.get("goalScope") or state.decision.get("goalId")
         goal = next((g for g in state.goals if g.id == scope), None)
         args = bind_execution_scope_params(name, args, goal.constraints if goal else {})
+        batch = None
+        if (shape := args.pop("geometry", None)) is not None:
+            if args.get("tiles") is not None or args.get("location_id", "Farm") != "Farm":
+                raise ToolError("Outdoor geometry requires Farm and exactly one of geometry or tiles")
+            geometry = OutdoorGeometry.model_validate(shape)
+            observed = await sched.query_farm_space(location_id="Farm", region=geometry.bounds, overview_only=True)
+            before = observed["outdoorOverview"]
+            targets, batch = geometry.batch(before, name)
+            if not targets:
+                return {"status": "no-work", "terminalState": "none", "completedCount": 0, "geometryBatch": batch}
+            args["tiles"] = targets
+            # Keep the per-tile effects for reconciliation after a partial native action.
+            if "detail" in base_metadata[name].arg_model.model_fields:
+                args["detail"] = True
         validated = validate_base_arguments(name, args)
         parsed = base_metadata[name].arg_model.model_validate(validated)
         previous_wait = getattr(sched, "await_terminal_results", False)
         sched.await_terminal_results = True
         try:
             result = await native_tools[name](**{key: getattr(parsed, key) for key in type(parsed).model_fields})
+            if batch is not None and isinstance(result, dict):
+                result = {"geometryBatch": batch, **result}
+                if result.get("terminalState") in {"succeeded", "partially-succeeded", "failed", "rejected", "cancelled"}:
+                    try:
+                        current = await sched.query_farm_space(location_id="Farm", region=geometry.bounds, overview_only=True)
+                        batch["regionReview"] = review_region(before, current["outdoorOverview"])
+                    except Exception as ex:
+                        batch["regionReview"] = {"status": "unavailable", "error": str(ex)}
             if goal and goal.amendment_id and isinstance(result, dict):
                 store.record_project_receipt(sid, goal.id, goal.amendment_id, name, result)
-            if (name in {"place_items", "hoe_tiles", "clear_debris", "cut_grass", "chop_tree"}
-                    and isinstance(result, dict) and result.get("terminalState") in {"partially-succeeded", "failed", "rejected"}):
+            if ((batch or name in {"place_items", "hoe_tiles", "clear_debris", "cut_grass", "chop_tree"})
+                    and isinstance(result, dict) and result.get("terminalState") in {"partially-succeeded", "failed", "rejected", "cancelled"}):
                 # Put actual unfinished targets before long successful-effect lists:
                 # providers may truncate the middle of a large native receipt.
                 details = result.get("details") or {}
@@ -2625,7 +2648,17 @@ def create_mcp_server(
                     x, y = tile.get("x"), tile.get("y")
                     if type(x) is int and type(y) is int:
                         remaining[(x, y)] = {"x": x, "y": y, "reason": entry.get("reason")}
-                if not remaining and not result.get("completedCount"):
+                if batch:
+                    # Interrupted commands can omit the untouched tail or truncate effects.
+                    # Only a positive per-tile receipt can retire a submitted coordinate.
+                    successes = {(tile.get("x"), tile.get("y")) for effect in result.get("effects", [])
+                                 if effect.get("state") not in {None, "skipped", "failed"}
+                                 and isinstance(tile := effect.get("tile"), dict)}
+                    for tile in batch["submittedTiles"]:
+                        key = (tile["x"], tile["y"])
+                        if key not in successes:
+                            remaining.setdefault(key, {**tile, "reason": "completion-unconfirmed"})
+                elif not remaining and not result.get("completedCount"):
                     remaining = {(tile["x"], tile["y"]): dict(tile) for tile in args.get("tiles", [])}
                 review = {"unresolvedTargets": list(remaining.values()),
                     "nextStep": "This action did not finish all requested work. Reobserve remaining targets; decide whether to clear, preserve and redesign, or recover inventory. Update the actual project layout and finish every requested functional area before completing the project. No work was queued or retried."}
@@ -2634,6 +2667,9 @@ def create_mcp_server(
                         xs, ys = zip(*remaining, strict=True)
                         left, top = max(0, min(xs) - 1), max(0, min(ys) - 1)
                         region = {"x": left, "y": top, "width": max(xs) - left + 2, "height": max(ys) - top + 2}
+                        if batch:
+                            region["width"] = min(region["width"], before["mapWidth"] - left)
+                            region["height"] = min(region["height"], before["mapHeight"] - top)
                         snapshot = getattr(sched, "latest_snapshot", None) or {}
                         pose = (snapshot.get("payload") or {}).get("companion") or {}
                         space = await sched.query_farm_space(location_id=args.get("location_id") or pose.get("locationId") or "Farm", region=region)

@@ -50,6 +50,26 @@ public class ConstructionCommandTests
     }
 
     [Fact]
+    public void MaterialShortageAfterFirstPlacementPreservesNativeEffectAndOrder()
+    {
+        var (coordinator, adapter) = Harness();
+        var parameters = new WaterZoneParameters("Farm", new() { new(10, 11), new(11, 10) }) { ItemId = "(O)328" };
+        Assert.True(coordinator.TryAcceptSkillExecute(Payload("place-items", parameters), Envelope(), out _));
+        for (int tick = 0; tick < 100 && coordinator.LastSkillResultPayload is null; tick++)
+        {
+            adapter.SimulatePrecondition = adapter.CallCount > 0;
+            adapter.PreconditionSkipReason = "missing-materials";
+            coordinator.Update(null, tick);
+        }
+        var receipt = coordinator.LastSkillResultPayload!;
+        Assert.Equal("partially-succeeded", receipt.TerminalState);
+        Assert.Equal(1, receipt.CompletedCount);
+        Assert.Equal(1, receipt.SkippedCount);
+        Assert.Equal(new[] { new TileCoordinate(10, 11), new TileCoordinate(11, 10) },
+            adapter.Calls.Select(call => call.Target.Tile));
+    }
+
+    [Fact]
     public void CraftCountDispatchesIndependentCancellableIterations()
     {
         var (coordinator, adapter) = Harness();

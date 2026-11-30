@@ -45,13 +45,16 @@ public sealed partial class GameWorldObserver : IWorldObserver
         Interlocked.Increment(ref _worldRevision);
     }
 
-    public Dictionary<string, object> InspectLocation(string locationName, Rectangle? region = null)
+    public Dictionary<string, object> InspectLocation(string locationName, Rectangle? region = null) =>
+        InspectLocation(locationName, region, false);
+
+    public Dictionary<string, object> InspectLocation(string locationName, Rectangle? region, bool overviewOnly)
     {
         if (!IsMainThread) throw new InvalidOperationException("Spatial observation requires the game thread.");
         var location = Game1.getLocationFromName(locationName)
             ?? throw new InvalidOperationException($"Location '{locationName}' is not loaded.");
-        var observation = FarmSpaceObserver.Capture(location, this, region);
-        observation["interactables"] = ScanInteractables(locationName);
+        var observation = FarmSpaceObserver.Capture(location, this, region, overviewOnly);
+        if (!overviewOnly) observation["interactables"] = ScanInteractables(locationName);
         return observation;
     }
 
@@ -421,7 +424,7 @@ public sealed partial class GameWorldObserver : IWorldObserver
     /// Only normal chests are workable by the companion: the farmhouse fridge and
     /// special chest types (junimo chests, mini shipping bins, auto loaders, etc.) are excluded.
     /// </summary>
-    private static bool IsNormalChest(StardewValley.Objects.Chest chest)
+    internal static bool IsNormalChest(StardewValley.Objects.Chest chest)
     {
         return !chest.fridge.Value &&
             chest.SpecialChestType == StardewValley.Objects.Chest.SpecialChestTypes.None;

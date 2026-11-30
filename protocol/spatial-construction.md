@@ -5,9 +5,9 @@ They do not introduce a layout generator: the caller chooses explicit placements
 
 | skillId | parameters | result |
 | --- | --- | --- |
-| `inspect-location` | `locationId`, optional `region:{x,y,width,height}` | `details.farmSpace` |
+| `inspect-location` | `locationId`, optional `region:{x,y,width,height}`, `overviewOnly` | `details.farmSpace` |
 | `inspect-map-image` | `locationId` matching the player's rendered map | `details.mapImage` |
-| `inspect-crafting` | `locationId` | `details.crafting` |
+| `inspect-crafting` | `locationId`, optional `requiredQuantity` and one of `recipeName`, `itemId`, `buildingType` | `details.crafting` catalog or material quote |
 | `place-items` | `locationId`, `itemId`, 1–64 ordered `tiles`, optional zero-based `inventorySlot` | Per-tile `placed` effects |
 | `rotate-furniture` | `locationId`, expected `itemId`, 1–64 ordered anchor `tiles` | One native orientation step per accepted target |
 | `remove-items` | `locationId`, expected `itemId`, 1–64 ordered `tiles` | Per-tile `removed-and-recovered` effects |
@@ -25,6 +25,22 @@ Spatial data is on demand, never attached to routine snapshots. `farmSpace` cont
 - `warps`, `capturedRevision`, `placementGuaranteed:false`.
 
 Out-of-bounds regions and regions over 65536 tiles are explicitly rejected; data is never silently truncated. Full-map inspection omits `region`. Follow-up reviews should request the changed region.
+
+### Outdoor farm layout
+
+Farm captures include `outdoorLayers.groundRows`, `objectRows` and intersecting building footprints. The two grids share the capture's absolute offset. `overviewOnly:true` omits individual occupant records on the wire. In `query_game.observe_farm_space`, `overview_only:true` returns `outdoorOverview` with a labelled tile plan, dimensions, capture revision, entrances, building landmarks and the largest fully open rectangle in the observed bounds. Omit the region to see the whole farm, including when the actor is elsewhere.
+
+Each spatial sector reports its bounds, tile counts, distinct improved tiles and largest open rectangle. Paved networks use four-way adjacency including pavement under objects. Their bounds and tile counts describe the eight largest connected components, with the total component count alongside. A route's importance and unpaved paths can be identified from the player's brief and native image. Coverage combines existing paving, crops, tilled soil, fences, lights and equipment once per tile. Compare the same bounds after construction and inspect current native images for scale, views and connections.
+
+### Area actions and supply
+
+On the eight-tool surface, `submit_work.action.outdoor_area` accepts `geometry` and a `work` object containing one of `place_items`, `clear_debris`, `cut_grass`, `hoe_tiles`, `plant_seeds` and `water_tiles`, with that operation's own arguments. For example, `{"action":{"outdoor_area":{"geometry":{"x":10,"y":12,"width":8,"height":1},"work":{"place_items":{"item_id":"(O)328"}}}}}` requests one segment. Direct actions still accept explicit tiles.
+
+Geometry uses absolute `x,y,width,height`. The default `shape:"fill"` samples rows and columns at `spacing` (default 1), including single-width lines. `shape:"border"` samples that interval clockwise around the perimeter. `exclude` takes reserved rectangles. Supplying the same geometry to `observe_farm_space` returns a read-only `placementPreview` with `candidateTargets` for the whole shape and the current page's coordinates. Candidates still require item-specific native placement checks.
+
+Each call takes one page (`offset` default 0, `limit` 1–64). Exclusions and spacing determine stable page boundaries. Observed entrances, building approaches, water, buildings and existing paths are withheld on that page. `allow_on_paths:true` allows intentional native overlays and the other protections still apply. `geometryBatch` reports withheld, submitted and unsubmitted targets separately. A settled batch includes a same-region observation when available. Handle partial or unconfirmed targets using native effects and a fresh regional check before continuing at `nextOffset`. No subsequent page is scheduled automatically.
+
+For `observe_crafting`, supply `quantity` (1–65536 finished units) and one selector. `item_id` quotes finished stock, `recipe_name` also deducts finished stock from demand and rounds up using the learned recipe's native yield, and `building_type` quotes Robin's material costs and gold for the requested number of buildings. Quotes inspect the acting backpack and ordinary outdoor Farm chests in one game-thread read. Each material reports available backpack and stored quantities, exact chest withdrawals and residual shortage. Use the existing withdrawal, crafting, gathering or quoted shop purchase actions. Requote after partial work or shared-stock changes. The building service supplies current unlocks and counter availability.
 
 Only `inspect-*` result envelopes may exceed the ordinary 64 KB outbound limit, up to a bounded 2 MB. An oversized result becomes a terminal `RESPONSE_TOO_LARGE` error before idempotency caching; it is not silently dropped or left running. Incoming command limits stay unchanged.
 

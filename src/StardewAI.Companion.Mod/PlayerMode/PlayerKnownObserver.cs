@@ -101,10 +101,13 @@ public sealed class PlayerKnownObserver : IWorldObserver
     // Spatial / map observation (gated to current or visited maps).
     // ---------------------------------------------------------------------
 
-    public Dictionary<string, object> InspectLocation(string locationName, Rectangle? region = null)
+    public Dictionary<string, object> InspectLocation(string locationName, Rectangle? region = null) =>
+        InspectLocation(locationName, region, false);
+
+    public Dictionary<string, object> InspectLocation(string locationName, Rectangle? region, bool overviewOnly)
     {
         if (!IsLocationKnown(locationName)) throw LocationNotKnown(nameof(InspectLocation), locationName);
-        return _inner.InspectLocation(locationName, IsFarm(locationName) ? region : VisibleRegion(region));
+        return _inner.InspectLocation(locationName, IsFarm(locationName) ? region : VisibleRegion(region), overviewOnly);
     }
 
     public Dictionary<string, object> InspectMapImage(string locationName, Rectangle? region = null)

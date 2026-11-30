@@ -28,6 +28,7 @@ from stardew_ai_runtime.mcp_contract import (
 from stardew_ai_runtime.mcp_contract import (
     _safe_wait_for_fresh_snapshot as _safe_wait_for_fresh_snapshot,
 )
+from stardew_ai_runtime.outdoor_farm import OutdoorGeometry
 from stardew_ai_runtime.scheduler import (
     CompanionScheduler,
     PolicyViolationError,
@@ -941,10 +942,14 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
             raise ToolError(f"Failed to observe farming helpers: {ex}") from None
 
     @mcp.tool()
-    async def observe_crafting(location_id: str = "Farm") -> dict[str, Any]:
-        """Read unlocked real recipes and available companion crafting materials."""
+    async def observe_crafting(location_id: str = "Farm", quantity: Annotated[int, Field(strict=True, ge=1, le=65536)] | None = None,
+                               recipe_name: str | None = None, item_id: str | None = None,
+                               building_type: str | None = None) -> dict[str, Any]:
+        """Read learned recipes, or quote a Farm stage by quantity of finished items/buildings and one recipe_name, item_id or building_type. Shows real bag, chest withdrawals, missing materials and craft iterations."""
         try:
-            return await sched.query_crafting(location_id=location_id)
+            quote = {k: v for k, v in dict(quantity=quantity, recipe_name=recipe_name,
+                     item_id=item_id, building_type=building_type).items() if v is not None}
+            return await sched.query_crafting(location_id=location_id, **quote)
         except (PolicyViolationError, SchedulerError) as ex:
             raise ToolError(str(ex)) from None
 
@@ -1015,8 +1020,9 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
             raise ToolError(str(ex)) from None
 
     @mcp.tool()
-    async def observe_farm_space(location_id: str = "Farm", region: SpatialRegion | None = None) -> dict[str, Any]:
-        """Read native map rows, occupant summaries/footprints and warps on demand.
+    async def observe_farm_space(location_id: str = "Farm", region: SpatialRegion | None = None,
+                                 overview_only: bool = False, geometry: OutdoorGeometry | None = None) -> dict[str, Any]:
+        """Read native space or use overview_only=true for a semantic Farm plan with sectors, open rectangles, paved networks and current coverage. Omit region for the whole farm.
 
         Omit region for full-map rows and summary counts; occupant details are
         bounded to 128. Pass {x,y,width,height} for target-area details (up to
@@ -1027,7 +1033,9 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
         """
         try:
             return await sched.query_farm_space(location_id=location_id,
-                                               region=region.model_dump() if isinstance(region, SpatialRegion) else region)
+                                               region=region.model_dump() if isinstance(region, SpatialRegion) else region,
+                                               **({"geometry": geometry} if geometry is not None else {}),
+                                               **({"overview_only": True} if overview_only else {}))
         except (PolicyViolationError, SchedulerError) as ex:
             raise ToolError(str(ex)) from None
 

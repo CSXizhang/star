@@ -466,7 +466,7 @@ public sealed class NativeActionStateMachine : ISkillExecutionMachine
         // Native solid-object placement rejects the player's own footprint.
         // Use the same adjacent approach for every placement, including floors,
         // so a following upper-layer item never executes from inside its tile.
-        if (_currentRequest!.Kind == NativeActionKind.PlaceItems)
+        if (_currentRequest!.Kind is NativeActionKind.PlaceItems or NativeActionKind.RotateFurniture)
             return _actor.Tile.IsAdjacentTo(_currentTarget.Tile);
         if (_currentRequest!.Kind == NativeActionKind.MoveBuilding)
             return _actor.Tile == new TileCoordinate(_currentTarget.Tile.X - 1, _currentTarget.Tile.Y)
@@ -542,7 +542,7 @@ public sealed class NativeActionStateMachine : ISkillExecutionMachine
         {
             // Resource deltas were already settled when the adapter returned
             // (see HandleActing); this stage only records the per-target effect.
-            _completed.Add(new NativeActionEffect(targetLabel, result.State, null, result.ItemId, result.ItemCount, _currentTarget.Tile, result.CollectedItems));
+            _completed.Add(new NativeActionEffect(targetLabel, result.State, null, result.ItemId, result.ItemCount, _currentTarget.Tile, result.CollectedItems, result.Furniture));
             EmitProgress("verifying", result.State);
             // Water tiles are alternative refill sources, not separate jobs.
             // Once the native adapter confirms a refill, the whole request is satisfied.

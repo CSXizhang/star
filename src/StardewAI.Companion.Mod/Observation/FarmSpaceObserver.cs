@@ -49,11 +49,24 @@ internal static class FarmSpaceObserver
                 stump = pair.Value is Tree trunk ? (bool?)trunk.stump.Value : null,
                 grassDensity = pair.Value is Grass grass ? (int?)grass.numberOfWeeds.Value : null,
                 x = (int)pair.Key.X, y = (int)pair.Key.Y, width = 1, height = 1 });
+        var furnitureTiles = new HashSet<Point>();
         foreach (var furniture in location.furniture)
         {
             var box = furniture.GetBoundingBox();
+            var bounds = new Rectangle((int)Math.Floor(box.Left / 64d), (int)Math.Floor(box.Top / 64d), 0, 0);
+            bounds.Width = Math.Max(1, (int)Math.Ceiling(box.Right / 64d) - bounds.X);
+            bounds.Height = Math.Max(1, (int)Math.Ceiling(box.Bottom / 64d) - bounds.Y);
+            var clipped = Rectangle.Intersect(bounds, region);
+            for (int y = clipped.Top; y < clipped.Bottom; y++)
+                for (int x = clipped.Left; x < clipped.Right; x++) furnitureTiles.Add(new Point(x, y));
             occupants.Add(new { kind = "furniture", itemId = furniture.QualifiedItemId, name = furniture.DisplayName,
-                x = box.X / 64, y = box.Y / 64, width = Math.Max(1, box.Width / 64), height = Math.Max(1, box.Height / 64) });
+                anchor = new { x = (int)furniture.TileLocation.X, y = (int)furniture.TileLocation.Y },
+                rotation = furniture.currentRotation.Value, rotations = furniture.rotations.Value,
+                heldItemId = furniture.heldObject.Value?.QualifiedItemId,
+                isStorage = furniture is StardewValley.Objects.StorageFurniture,
+                hasContents = furniture.heldObject.Value is not null
+                    || furniture is StardewValley.Objects.StorageFurniture storage && storage.heldItems.Any(i => i is not null),
+                x = bounds.X, y = bounds.Y, width = bounds.Width, height = bounds.Height });
         }
         foreach (var building in location.buildings)
         {
@@ -98,7 +111,7 @@ internal static class FarmSpaceObserver
             {
                 var tile = new Domain.TileCoordinate(x, y);
                 bool passable = observer.IsTilePassable(location.NameOrUniqueName, tile);
-                bool occupied = location.objects.ContainsKey(new Vector2(x, y)) || location.terrainFeatures.ContainsKey(new Vector2(x, y));
+                bool occupied = furnitureTiles.Contains(new Point(x, y)) || location.objects.ContainsKey(new Vector2(x, y)) || location.terrainFeatures.ContainsKey(new Vector2(x, y));
                 row[x - region.Left] = observer.IsWarpOrDoorTile(location.NameOrUniqueName, tile) ? 'E' : !passable ? '#' : occupied ? 'o' : '.';
             }
             rows.Add(new string(row));
@@ -108,7 +121,7 @@ internal static class FarmSpaceObserver
             ["locationId"] = location.NameOrUniqueName, ["width"] = width, ["height"] = height,
             ["mapWidth"] = mapWidth, ["mapHeight"] = mapHeight, ["offset"] = new { x = region.X, y = region.Y },
             ["capturedRevision"] = observer.WorldRevision, ["rows"] = rows,
-            ["legend"] = new Dictionary<string, string> { ["."] = "passable ground; item placement still requires native validation", ["o"] = "passable with object or terrain", ["#"] = "blocked at capture time; includes moving NPCs/animals, not only permanent obstacles", ["E"] = "entrance/warp: preserve access" },
+            ["legend"] = new Dictionary<string, string> { ["."] = "passable ground; item placement still requires native validation", ["o"] = "passable with object, terrain or furniture", ["#"] = "blocked at capture time; includes moving NPCs/animals, not only permanent obstacles", ["E"] = "entrance/warp: preserve access" },
             ["occupants"] = occupants.Where(o =>
             {
                 var data = System.Text.Json.JsonSerializer.SerializeToElement(o);

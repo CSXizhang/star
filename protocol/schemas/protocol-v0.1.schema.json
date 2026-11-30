@@ -2081,6 +2081,10 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "inventorySlot": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "itemCount": {
                       "type": "integer",
                       "minimum": 1,

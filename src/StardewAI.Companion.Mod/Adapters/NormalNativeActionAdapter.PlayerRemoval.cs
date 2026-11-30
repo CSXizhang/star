@@ -16,6 +16,11 @@ public sealed partial class NormalNativeActionAdapter
     {
         var location = ResolveLocation(request.LocationId);
         var tile = new Vector2(target.Tile.X, target.Tile.Y);
+        if (location?.GetFurnitureAt(tile) is { } furniture)
+        {
+            _playerRemovalBefore = (ChopKey(request, target), location, furniture, 0, null);
+            return null;
+        }
         var obj = location?.getObjectAtTile(target.Tile.X, target.Tile.Y);
         Flooring? floor = location != null && location.terrainFeatures.TryGetValue(tile, out var terrain) ? terrain as Flooring : null;
         string? actual = obj?.QualifiedItemId ?? floor?.GetData()?.ItemId;
@@ -42,6 +47,12 @@ public sealed partial class NormalNativeActionAdapter
             return NativeActionStepResult.Failed("Location changed during native removal.");
         float cost = Math.Max(0, actor.ToolStartStamina - actor.Stamina);
         var tile = new Vector2(target.Tile.X, target.Tile.Y);
+        if (snapshot.Target is Furniture furniture)
+        {
+            if (!actor.Tile.IsAdjacentTo(target.Tile) || !ReferenceEquals(snapshot.Location!.GetFurnitureAt(tile), furniture))
+                return NativeActionStepResult.Precondition("Observed furniture changed or moved out of reach.", "target-changed");
+            return RemoveFurniture(actor, snapshot.Location, furniture, request.ItemId);
+        }
         object? remaining = snapshot.Target is Flooring
             ? snapshot.Location!.terrainFeatures.TryGetValue(tile, out var terrain) ? terrain : null
             : snapshot.Location!.getObjectAtTile(target.Tile.X, target.Tile.Y);

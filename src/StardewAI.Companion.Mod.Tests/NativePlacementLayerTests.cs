@@ -7,6 +7,8 @@ using StardewAI.Companion.Mod.Domain;
 using StardewAI.Companion.Mod.Execution;
 using StardewValley;
 using StardewValley.TerrainFeatures;
+using StardewValley.Objects;
+using StardewAI.Companion.Mod.Observation;
 using Xunit;
 
 namespace StardewAI.Companion.Mod.Tests;
@@ -148,6 +150,152 @@ public sealed class NativePlacementLayerTests
         }
         finally { AccessTools.Field(typeof(Game1), "game1").SetValue(null, oldGame); }
     }
+
+    // Replace the content/render-dependent placement boundary. The adapter must still
+    // transfer a single instance, call native rotation, and observe map and inventory.
+    private static bool AcceptFootprint(ref bool __result) { __result = true; return false; }
+    private static bool FixtureFurnitureData(ref string[] __result)
+    {
+        __result = new[] { "Fixture", "decor", "1 1", "1 1", "4", "1", "0", "Fixture" };
+        return false;
+    }
+    private static bool FixtureName(ref string __result) { __result = "Fixture"; return false; }
+    private static bool SkipNativeHook() => false;
+    private static bool PlaceObservedFurniture(Furniture __instance, GameLocation __0, int __1, int __2, ref bool __result)
+    {
+        __instance.TileLocation = new Vector2(__1 / 64, __2 / 64);
+        __0.furniture.Add(__instance);
+        __result = true;
+        return false;
+    }
+
+    private static bool AttachObservedCopy(Furniture __instance, GameLocation __0, ref bool __result)
+    {
+        __0.furniture.Single().heldObject.Value = new Furniture { ItemId = __instance.ItemId };
+        __result = true;
+        return false;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FurnitureChangesPreserveInstanceAndReportObservedOrientationAndSlot(bool storage)
+    {
+        var previous = AccessTools.Field(typeof(Game1), "game1").GetValue(null);
+        var harmony = new Harmony("StardewAI.Tests.FurnitureChanges");
+        void Patch(System.Type type, string method, string stub) =>
+            harmony.Patch(AccessTools.Method(type, method), prefix: new HarmonyMethod(typeof(NativePlacementLayerTests), stub));
+        try
+        {
+            var game = (Game1)RuntimeHelpers.GetUninitializedObject(typeof(Game1));
+            AccessTools.Field(typeof(Game1), "game1").SetValue(null, game);
+            var loc = new GameLocation();
+            loc.name.Value = "Farm";
+            // No live renderer or NPCs subscribe to this offline fixture collection.
+            AccessTools.Field(typeof(GameLocation), "furniture").SetValue(loc, new NetCollection<Furniture>());
+            var map = new xTile.Map();
+            map.AddLayer(new xTile.Layers.Layer("Back", map, new xTile.Dimensions.Size(32, 32), new xTile.Dimensions.Size(64, 64)));
+            loc.Map = map;
+            AccessTools.Field(typeof(Game1), "instanceGameLocation").SetValue(game, loc);
+            var farmer = (Farmer)RuntimeHelpers.GetUninitializedObject(typeof(Farmer));
+            AccessTools.Field(typeof(Farmer), "netItems").SetValue(farmer, new NetRef<StardewValley.Inventories.Inventory>(new()));
+            AccessTools.Field(typeof(Character), "currentLocationRef").SetValue(farmer, new StardewValley.Network.NetLocationRef { Value = loc });
+            AccessTools.GetDeclaredFields(typeof(Game1)).Single(f => f.FieldType == typeof(Farmer)).SetValue(game, farmer);
+            harmony.Patch(AccessTools.Method(typeof(Furniture), "getData", System.Type.EmptyTypes),
+                prefix: new HarmonyMethod(typeof(NativePlacementLayerTests), nameof(FixtureFurnitureData)));
+            Patch(typeof(Furniture), "loadDisplayName", nameof(FixtureName));
+            Patch(typeof(Game1), "get_IsMultiplayer", nameof(SkipNativeHook));
+            Patch(typeof(Furniture), nameof(Furniture.canBePlacedHere), nameof(AcceptFootprint));
+            Patch(typeof(Furniture), nameof(Furniture.canBeRemoved), nameof(AcceptFootprint));
+            Patch(typeof(Furniture), nameof(Furniture.placementAction), nameof(PlaceObservedFurniture));
+            Patch(typeof(Furniture), nameof(Furniture.performRemoveAction), nameof(SkipNativeHook));
+            var item = storage ? new InheritedStorage() : new Furniture();
+            item.ItemId = "12";
+            item.rotations.Value = 4;
+            farmer.Items.Add(item);
+            var actor = new PlacementActor(farmer);
+            var world = new SimulatedWorldObserver();
+            var monitor = new TestMonitor();
+            var adapter = new NormalNativeActionAdapter(world, monitor);
+            var tile = new TileCoordinate(10, 11);
+            NativeActionStepResult Act(NativeActionKind kind, string? id = null, int? slot = null)
+            {
+                var target = new NativeActionTarget(tile);
+                return adapter.Execute(actor, new NativeActionRequest("test", "test", "Farm", kind, kind.ToString(),
+                    new[] { target }, ItemId: id ?? item.QualifiedItemId, InventorySlot: slot), target);
+            }
+            if (item is StorageFurniture container)
+            {
+                container.heldItems.Add(new StardewValley.Object());
+                Assert.Equal("protected-contents", Act(NativeActionKind.PlaceItems).SkipReason);
+                Assert.Same(item, farmer.Items[0]);
+                container.heldItems.Clear();
+            }
+            var placed = Act(NativeActionKind.PlaceItems);
+            Assert.True(placed.Success, placed.ErrorMessage + string.Join("\n", monitor.LoggedMessages));
+            Assert.Same(item, Assert.Single(loc.furniture));
+            Assert.Null(farmer.Items[0]);
+            Assert.Equal(-1, placed.Furniture!.InventoryDelta);
+            Assert.Equal("target-changed", Act(NativeActionKind.RotateFurniture, "(F)999").SkipReason);
+            world.SetWarpOrDoor(tile, true);
+            Assert.Equal("protected-entrance", Act(NativeActionKind.RotateFurniture).SkipReason);
+            Assert.Equal(placed.Furniture.Rotation, item.currentRotation.Value);
+            Assert.Same(item, Assert.Single(loc.furniture));
+            world.SetWarpOrDoor(tile, false);
+            var rotated = Act(NativeActionKind.RotateFurniture);
+            Assert.True(rotated.Success, rotated.ErrorMessage + string.Join("\n", monitor.LoggedMessages));
+            Assert.Equal(item.currentRotation.Value, rotated.Furniture!.Rotation);
+            Assert.NotEqual(placed.Furniture.Rotation, rotated.Furniture.Rotation);
+            var scene = System.Text.Json.JsonSerializer.SerializeToElement(FarmSpaceObserver.Capture(loc, world));
+            var observed = scene.GetProperty("occupants").EnumerateArray().Single(x => x.GetProperty("kind").GetString() == "furniture");
+            Assert.Equal(tile.X, observed.GetProperty("anchor").GetProperty("x").GetInt32());
+            Assert.Equal(rotated.Furniture.Rotation, observed.GetProperty("rotation").GetInt32());
+            Assert.Equal(storage, observed.GetProperty("isStorage").GetBoolean());
+            if (item is StorageFurniture placedStorage)
+            {
+                placedStorage.heldItems.Add(new StardewValley.Object());
+                Assert.Equal("protected-contents", Act(NativeActionKind.RemoveItems).SkipReason);
+                Assert.Same(item, Assert.Single(loc.furniture));
+                placedStorage.heldItems.Clear();
+            }
+            item.rotations.Value = 1;
+            Assert.Equal("not-rotatable", Act(NativeActionKind.RotateFurniture).SkipReason);
+            item.rotations.Value = 4;
+            farmer.Items[0] = new StardewValley.Object();
+            Assert.Equal("inventory-full", Act(NativeActionKind.RemoveItems).SkipReason);
+            Assert.Same(item, Assert.Single(loc.furniture));
+            var sameCatalogItem = new Furniture { ItemId = item.ItemId };
+            farmer.Items[0] = sameCatalogItem;
+            farmer.Items.Add(null);
+            var removed = Act(NativeActionKind.RemoveItems);
+            Assert.True(removed.Success, removed.ErrorMessage + string.Join("\n", monitor.LoggedMessages));
+            Assert.Empty(loc.furniture);
+            Assert.Same(item, farmer.Items[removed.Furniture!.InventorySlot!.Value]);
+            tile = new TileCoordinate(11, 10);
+            Assert.Equal("inventory-slot-mismatch", Act(NativeActionKind.PlaceItems, slot: 2).SkipReason);
+            Assert.Equal(rotated.Furniture.Rotation, Act(NativeActionKind.PlaceItems, slot: removed.Furniture.InventorySlot).Furniture!.Rotation);
+            Assert.Same(item, Assert.Single(loc.furniture));
+            Assert.Same(sameCatalogItem, farmer.Items[0]);
+
+            harmony.Unpatch(AccessTools.Method(typeof(Furniture), nameof(Furniture.placementAction)), HarmonyPatchType.Prefix, harmony.Id);
+            Patch(typeof(Furniture), nameof(Furniture.placementAction), nameof(AttachObservedCopy));
+            tile = new TileCoordinate(10, 9);
+            var attached = Act(NativeActionKind.PlaceItems, slot: 0);
+            Assert.False(attached.Success);
+            Assert.Null(farmer.Items[0]);
+            Assert.Equal(sameCatalogItem.QualifiedItemId, item.heldObject.Value.QualifiedItemId);
+            var updated = System.Text.Json.JsonSerializer.SerializeToElement(FarmSpaceObserver.Capture(loc, world));
+            var holder = updated.GetProperty("occupants").EnumerateArray().Single(x => x.GetProperty("kind").GetString() == "furniture");
+            Assert.Equal(sameCatalogItem.QualifiedItemId, holder.GetProperty("heldItemId").GetString());
+        }
+        finally
+        {
+            harmony.UnpatchAll(harmony.Id);
+            AccessTools.Field(typeof(Game1), "game1").SetValue(null, previous);
+        }
+    }
+
+    private sealed class InheritedStorage : StorageFurniture { }
 
     private sealed class PlacementActor : MechanicsActor, IFarmerActor
     {

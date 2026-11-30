@@ -323,6 +323,8 @@ def test_root_binding_uses_initial_real_receipt_and_excludes_child_and_old_goal(
     assert monitor.bind_goal(state, {}, {"old"}, [call(child)]) == (None, None)
     assert monitor.bind_goal(state, {}, {"old"}, []) == (None, None)
     assert monitor.bind_goal(state, {"goalId": "old"}, {"old"}, []) == (None, None)
+    request = {"id": "new-feedback", "goalId": "old"}
+    assert monitor.bind_goal({**state, "requests": [request]}, request, {"old"}, []) == ("old", "request.goalId")
     with pytest.raises(RuntimeError, match="multiple"):
         monitor.bind_goal({"goals": [root, {"id": "other"}]}, {}, set(), [call(root), call({"id": "other"})])
 

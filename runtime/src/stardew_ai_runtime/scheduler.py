@@ -1542,7 +1542,7 @@ class CompanionScheduler:
                 "terminalState": terminal_state,
                 "taskId": self._active_task.task_id,
                 "commandId": cmd_id,
-                "completedCount": payload.get("completedCount", 0),
+                "completedCount": payload.get("completedCount"),
                 "skippedCount": payload.get("skippedCount", 0),
                 "failedCount": payload.get("failedCount", 0),
                 "targetCount": len(self._active_task.tiles),
@@ -3439,11 +3439,18 @@ class CompanionScheduler:
     async def place_items(
         self, tiles: list[dict[str, Any]], item_id: str, location_id: str = "Farm",
         timeout_seconds: float = 30.0, task_id: str | None = None,
-        command_id: str | None = None,
+        command_id: str | None = None, *, inventory_slot: int | None = None,
     ) -> dict[str, Any]:
         """Place copies of one carried item at the declared tiles through real game rules."""
         return await self._layout_items("place-items", tiles, item_id, location_id,
-                                       timeout_seconds, task_id, command_id)
+                                       timeout_seconds, task_id, command_id, inventory_slot=inventory_slot)
+
+    async def rotate_furniture(
+        self, tiles: list[dict[str, Any]], item_id: str, location_id: str = "Farm",
+        timeout_seconds: float = 30.0, task_id: str | None = None, command_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._layout_items("rotate-furniture", tiles, item_id, location_id,
+                                        timeout_seconds, task_id, command_id)
 
     async def remove_items(
         self, tiles: list[dict[str, Any]], item_id: str, location_id: str = "Farm",
@@ -3455,14 +3462,19 @@ class CompanionScheduler:
                                        timeout_seconds, task_id, command_id)
 
     async def _layout_items(self, skill_id, tiles, item_id, location_id,
-                            timeout_seconds, task_id, command_id) -> dict[str, Any]:
+                            timeout_seconds, task_id, command_id, *, inventory_slot=None) -> dict[str, Any]:
         validated = validate_action_tiles(tiles)
         if not isinstance(item_id, str) or not item_id.strip():
             raise PolicyViolationError("item_id must identify the exact native item")
         if not isinstance(location_id, str) or not location_id.strip():
             raise PolicyViolationError("location_id must be a non-empty string")
+        parameters = {"locationId": location_id.strip(), "tiles": validated, "itemId": item_id.strip()}
+        if inventory_slot is not None:
+            if type(inventory_slot) is not int or inventory_slot < 0:
+                raise PolicyViolationError("inventory_slot must be a zero-based integer")
+            parameters["inventorySlot"] = inventory_slot
         return await self._execute_native_action(
-            skill_id, {"locationId": location_id.strip(), "tiles": validated, "itemId": item_id.strip()},
+            skill_id, parameters,
             tiles=validated, timeout_seconds=timeout_seconds, task_id=task_id, command_id=command_id,
         )
 

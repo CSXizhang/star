@@ -891,11 +891,17 @@ def create_mcp_server(
                     offered.update(m.get("requestId") for m in inbox.get("delivered", []))
             return decision, requests, offered
 
+        decision, requests, offered = received_player_requests()
+        if decision and action == "create":
+            candidates = (offered | {decision.get("requestId")}) & requests.keys()
+            if candidates:
+                store.associate_project_updates(sid, candidates, token=decision_token())
+
         def retain_feedback(goal):
             decision, requests, offered = received_player_requests()
             if decision and decision.get("goalScope") in {None, goal.id}:
                 candidates = (offered | {decision.get("requestId")}) & requests.keys()
-                store.bind_goal_feedback(sid, goal.id, candidates)
+                store.bind_goal_feedback(sid, goal.id, candidates, token=decision_token())
             return store.goal_player_request(sid, goal.id)
 
         try:
@@ -914,6 +920,10 @@ def create_mcp_server(
                     goal_kwargs = {"kind": kind, "parent_id": parent_id}
                 decision, requests, offered = received_player_requests()
                 owner = decision.get("requestId")
+                bound_updates = [r["id"] for r in requests.values() if r["id"] in offered
+                                 and r.get("projectAmendment") and r.get("goalId") == decision.get("goalId")]
+                if bound_updates:
+                    owner = bound_updates[-1]
                 if owner not in requests:
                     candidates = offered & requests.keys()
                     owner = next(iter(candidates)) if len(candidates) == 1 else None
@@ -941,6 +951,8 @@ def create_mcp_server(
                     constraints = {k: v for k, v in constraints.items() if k != "playerRequestId"}
                     if current is not None and current.constraints.get("playerRequestId"):
                         constraints["playerRequestId"] = current.constraints["playerRequestId"]
+                if current is not None:
+                    retain_feedback(current)
                 goal = store.revise_goal(
                     sid, goal_id or "", text=text, priority=priority, constraints=constraints, project=project,
                     status="active" if action == "resume" else None,
@@ -956,6 +968,9 @@ def create_mcp_server(
                         "playerRequest": store.goal_player_request(sid, goal.id)}
             if action in {"complete", "finish"}:
                 try:
+                    current_goal = next((g for g in store.state(sid).goals if g.id == goal_id), None)
+                    if current_goal is not None:
+                        retain_feedback(current_goal)
                     observation = None
                     if resolved_surface == "light":
                         current = await sched.get_status()
@@ -2579,6 +2594,10 @@ def create_mcp_server(
             lease = read_cache(Path(getattr(sched, "run_dir", None) or run_dir or ".") / "data" / "life-turn.json")
         except FileNotFoundError:
             lease = {}
+        turn_request = state.decision.get("requestId")
+        if (turn_request or state.decision.get("projectOffers")) and decision_token() and state.decision.get("token") == decision_token():
+            store.associate_project_updates(sid, {turn_request} if turn_request else set(), token=decision_token())
+            state = store.state(sid)
         scope = lease.get("goalScope") or state.decision.get("goalScope") or state.decision.get("goalId")
         goal = next((g for g in state.goals if g.id == scope), None)
         args = bind_execution_scope_params(name, args, goal.constraints if goal else {})
@@ -2588,6 +2607,8 @@ def create_mcp_server(
         sched.await_terminal_results = True
         try:
             result = await native_tools[name](**{key: getattr(parsed, key) for key in type(parsed).model_fields})
+            if goal and goal.amendment_id and isinstance(result, dict):
+                store.record_project_receipt(sid, goal.id, goal.amendment_id, name, result)
             if (name in {"place_items", "hoe_tiles", "clear_debris", "cut_grass", "chop_tree"}
                     and isinstance(result, dict) and result.get("terminalState") in {"partially-succeeded", "failed", "rejected"}):
                 # Put actual unfinished targets before long successful-effect lists:
@@ -2871,8 +2892,12 @@ def create_mcp_server(
                     return []
                 assert_life_turn_current(allow_control=True)
                 from .turn_messages import exchange
-                return exchange(Path(getattr(sched, "run_dir", None) or run_dir or ".") / "data" / "turn-messages.json",
-                                turn_id, sid, take=True)
+                updates = exchange(Path(getattr(sched, "run_dir", None) or run_dir or ".") / "data" / "turn-messages.json",
+                                   turn_id, sid, take=True)
+                request_ids = {m["requestId"] for m in updates if m.get("kind") != "world_changed"}
+                if request_ids:
+                    work_for_run().associate_project_updates(sid, request_ids, boundary=True, token=decision_token())
+                return updates
             def update_fields(updates):
                 return {key: items for key, items in {
                     "worldEvents": [m for m in updates if m.get("kind") == "world_changed"],

@@ -44,6 +44,7 @@ def test_native_action_parameter_contract() -> None:
         "inspect-crafting",
         "place-items",
         "remove-items",
+        "rotate-furniture",
         "craft-items",
         "move-building",
         "refill-watering-can",

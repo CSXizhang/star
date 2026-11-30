@@ -883,6 +883,7 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
                 "collect-animal-produce" => NativeActionKind.CollectAnimalProduce,
                 "chop-tree" => NativeActionKind.ChopTree,
                 "place-items" => NativeActionKind.PlaceItems,
+                "rotate-furniture" => NativeActionKind.RotateFurniture,
                 "remove-items" => NativeActionKind.RemoveItems,
                 "craft-items" => NativeActionKind.CraftItems,
                 "cut-grass" => NativeActionKind.CutGrass,
@@ -894,7 +895,7 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
                 _ => null
             };
             if (ActorGuards.IsPlayerBound(_actor) && nativeKind.HasValue && nativeKind.Value is not
-                (NativeActionKind.RefillWateringCan or NativeActionKind.ClearDebris or NativeActionKind.CutGrass or NativeActionKind.ChopTree or NativeActionKind.ApplyFertilizer or NativeActionKind.PickupItems or NativeActionKind.CraftItems or NativeActionKind.PlaceItems or NativeActionKind.RemoveItems
+                (NativeActionKind.RefillWateringCan or NativeActionKind.ClearDebris or NativeActionKind.CutGrass or NativeActionKind.ChopTree or NativeActionKind.ApplyFertilizer or NativeActionKind.PickupItems or NativeActionKind.CraftItems or NativeActionKind.PlaceItems or NativeActionKind.RotateFurniture or NativeActionKind.RemoveItems
                  or NativeActionKind.BuildBuilding or NativeActionKind.PurchaseAnimal or NativeActionKind.FeedAnimals
                  or NativeActionKind.PetAnimal or NativeActionKind.ToggleAnimalDoor
                  or NativeActionKind.InsertMachine or NativeActionKind.CollectMachine))
@@ -1009,7 +1010,7 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
 
             if (nativeKind is not null)
             {
-                if (nativeKind is NativeActionKind.PlaceItems or NativeActionKind.RemoveItems &&
+                if (nativeKind is NativeActionKind.PlaceItems or NativeActionKind.RotateFurniture or NativeActionKind.RemoveItems &&
                     (string.IsNullOrWhiteSpace(payload.Parameters.ItemId) || payload.Parameters.Tiles is not { Count: > 0 and <= 64 }))
                 {
                     rejectResult = BuildRejection(payload, "INVALID_PARAMETERS", "Construction requires itemId and 1-64 explicit tiles.", retryable: false);
@@ -1046,7 +1047,7 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
                     or NativeActionKind.PickupItems or NativeActionKind.CollectMachine
                     or NativeActionKind.PetAnimal or NativeActionKind.CollectAnimalProduce
                     or NativeActionKind.ToggleAnimalDoor or NativeActionKind.ChopTree
-                    or NativeActionKind.PlaceItems or NativeActionKind.RemoveItems or NativeActionKind.CutGrass;
+                    or NativeActionKind.PlaceItems or NativeActionKind.RotateFurniture or NativeActionKind.RemoveItems or NativeActionKind.CutGrass;
 
                 if (needsTiles && (payload.Parameters.Tiles is null || payload.Parameters.Tiles.Count == 0))
                 {
@@ -1284,6 +1285,7 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
                     ItemId: nativeKind == NativeActionKind.ApplyFertilizer
                         ? payload.Parameters.FertilizerItemId
                         : nativeKind == NativeActionKind.CraftItems ? payload.Parameters.RecipeName : payload.Parameters.ItemId,
+                    InventorySlot: payload.Parameters.InventorySlot,
                     ItemCount: payload.Parameters.ItemCount ?? 1,
                     MaxStamina: payload.Budgets?.MaxStamina > 0 ? payload.Budgets.MaxStamina : 50f,
                     MaxWater: payload.Budgets?.MaxWater ?? 0,
@@ -1547,7 +1549,7 @@ public sealed partial class CompanionMechanicsCoordinator : ITransportHandler
         lock (_taskLock)
         {
             var payload = result.ToTransportPayload();
-            if (result.SkillId is "place-items" or "remove-items" && result.Effects.Count > 0 && payload.Details is { } details)
+            if (result.SkillId is "place-items" or "remove-items" or "rotate-furniture" && result.Effects.Count > 0 && payload.Details is { } details)
             {
                 try
                 {

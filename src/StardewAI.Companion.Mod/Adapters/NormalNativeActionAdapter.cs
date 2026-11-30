@@ -87,6 +87,7 @@ public sealed partial class NormalNativeActionAdapter : INativeActionAdapter
                 NativeActionKind.ToggleAnimalDoor => ToggleAnimalDoor(actor, request, target),
                 NativeActionKind.CollectAnimalProduce => CollectAnimalProduce(actor, request, target),
                 NativeActionKind.ChopTree => ChopTree(actor, request, target),
+                NativeActionKind.RotateFurniture => RotateFurniture(actor, request, target),
                 NativeActionKind.PlaceItems => PlaceItems(actor, request, target),
                 NativeActionKind.RemoveItems => RemoveItems(actor, request, target),
                 NativeActionKind.CraftItems => CraftItems(actor, request, target),

@@ -65,6 +65,7 @@ ALLOWED_OPERATIONS = frozenset(
         "move_building",
         "place_items",
         "remove_items",
+        "rotate_furniture",
         "clear_debris",
         "pickup_items",
         "chop_tree",
@@ -335,6 +336,8 @@ class Goal:
     epoch: int = 0
     created_at: str = field(default_factory=_now_iso)
     updated_at: str = field(default_factory=_now_iso)
+    # Runtime-owned scope of the most recent player amendment. Kept outside model notes.
+    amendment_id: str | None = None
 
 
 GOAL_KINDS = frozenset({"main", "stage", "daily"})
@@ -395,6 +398,7 @@ class SaveWorkState:
     # Persistent terminal-fact outbox. Undelivered events are never trimmed;
     # only the newest 100 consumed events are bounded away.
     outbox: list[dict[str, Any]] = field(default_factory=list)
+    current_project_id: str | None = None
 
 
 # Retired engine allowance fields never become model instructions again. Player
@@ -591,6 +595,7 @@ class WorkStore:
                 if not isinstance(value, dict):
                     continue
                 states[save_id] = SaveWorkState(
+                    current_project_id=value.get("currentProjectId"),
                     goals=[
                         Goal(
                             **{
@@ -655,6 +660,7 @@ class WorkStore:
         payload: dict[str, Any] = {}
         for save_id, state in self._states.items():
             payload[save_id] = {
+                "currentProjectId": state.current_project_id,
                 "goals": [asdict(g) for g in state.goals],
                 "tasks": [asdict(t) for t in state.tasks],
                 "todos": [asdict(t) for t in state.todos],
@@ -832,6 +838,14 @@ class WorkStore:
 
         def mutate(state: SaveWorkState) -> None:
             nonlocal goal, resolved_kind, resolved_parent
+            owner = (constraints or {}).get("playerRequestId")
+            request = next((r for r in state.requests if r["id"] == owner), None)
+            if source == "agent" and request and parent_id is None:
+                bound = next((g for g in state.goals if g.id == request.get("goalId")
+                              and g.status != "cancelled"), None)
+                if bound is not None:
+                    goal = bound
+                    return
             active_main = self._active_main_goal(state)
             if kind is None:
                 # An ordinary model-created project must be completable even
@@ -862,6 +876,10 @@ class WorkStore:
                 parent_id=resolved_parent,
             )
             state.goals.append(goal)
+            if source == "agent" and request and parent_id is None:
+                request["goalId"] = goal.id
+                state.current_project_id = goal.id
+                state.decision["goalId"] = goal.id
             state.scheduler_epoch += 1
 
         self._mutate(save_id, mutate)
@@ -990,14 +1008,22 @@ class WorkStore:
             preset_finalize = self._check_preset_completion(save_id, goal_id)
         def mutate(state: SaveWorkState) -> Goal:
             goal = self._find_goal(state, goal_id)
+            if status == "active" and state.decision.get("goalScope") in {None, goal.id}:
+                state.current_project_id = goal.id
+                if state.decision:
+                    state.decision["goalId"] = goal.id
             if status == "completed":
                 self._assert_main_goal_closable(state, goal, preset_finalize=preset_finalize)
+                if goal.status != "completed":
+                    self._check_amendment_progress(state, goal)
             if goal.status == "cancelled" and status is not None and status != "cancelled":
                 raise WorkStateError("cancelled goals cannot be resumed; create a new goal for a new assignment")
             if goal.status == "completed" and status == "active":
                 # These describe the previous completion, not the reopened work.
                 # Execution history and the model's design notes remain intact.
-                for key in ("completionAssessment", "completionObservation"):
+                if "summary" in goal.project:
+                    goal.project["previousSummary"] = goal.project.pop("summary")
+                for key in ("completionAssessment", "completionObservation", "completedTaskIds"):
                     goal.project.pop(key, None)
                 if goal.project.get("phase") == "completed":
                     goal.project.pop("phase")
@@ -1122,6 +1148,16 @@ class WorkStore:
             "player to close it. Only a verified preset day boundary may end it."
         )
 
+    @classmethod
+    def _check_amendment_progress(cls, state: SaveWorkState, goal: Goal) -> None:
+        if not goal.amendment_id:
+            return
+        counts = cls._request_progress(state, goal.amendment_id)["completedTargets"]
+        # Travel and waiting can succeed with the entire requested workspace unchanged.
+        if not any(count for operation, count in counts.items() if operation not in {"navigate_to", "wait"}):
+            raise WorkStateError("PROJECT_NO_NEW_EXECUTION: no confirmed changed targets for the current "
+                                 "player amendment. Report outstanding work or revise the project.")
+
     def complete_goal(self, save_id: str, goal_id: str, *, verified_native_boundary: dict | None = None,
                       completion_observation: dict | None = None, project: dict[str, Any] | None = None) -> Goal:
         """Close the model's project assessment without inventing native effects."""
@@ -1145,6 +1181,8 @@ class WorkStore:
                             and verified_native_boundary["endDay"] > verified_native_boundary["startDay"])
             if not completed and not restored and completion_observation is None:
                 raise WorkStateError("PROJECT_NO_EXECUTION: observe the game before assessing completion")
+            if not restored:
+                self._check_amendment_progress(state, goal)
             final_project = {**goal.project, **(project or {})}
             if final_project.get("remaining"):
                 raise WorkStateError(
@@ -1364,7 +1402,7 @@ class WorkStore:
         goals = state.goals
         if active_only:
             goals = [g for g in goals if g.status == "active"]
-        return [asdict(g) for g in sorted(goals, key=lambda g: (-g.priority, g.created_at))]
+        return [self._goal_with_progress(state, g) for g in sorted(goals, key=lambda g: (-g.priority, g.created_at))]
 
     # -------------------------------------------------------------- plans
     def create_plan(self, save_id: str, goal_id: str, tasks: list[dict[str, Any]]) -> list[Task]:
@@ -1526,6 +1564,8 @@ class WorkStore:
                 # unqualified submit_plan defaults to the originating goal, while
                 # an explicit different goal_id remains legal new business.
                 state.decision["goalId"] = goal_default
+            elif not request_id and any(g.id == state.current_project_id for g in active_goals):
+                state.decision["goalId"] = state.current_project_id
             elif len(active_goals) == 1:
                 state.decision["goalId"] = active_goals[0].id
         self._mutate(save_id, mutate)
@@ -3466,7 +3506,7 @@ class WorkStore:
         """Compact, relevant-only view handed to the model."""
         self.clean_stale_waiting_tasks(save_id)
         state = self.state(save_id)
-        active_goals = [asdict(g) for g in state.goals if g.status == "active"]
+        active_goals = [self._goal_with_progress(state, g) for g in state.goals if g.status == "active"]
         tasks = [
             asdict(t)
             for t in state.tasks
@@ -3645,18 +3685,104 @@ class WorkStore:
             self._find_goal(state, goal_id).constraints["playerRequestId"] = request_id
         self._mutate(save_id, mutate)
 
-    def bind_goal_feedback(self, save_id: str, goal_id: str, request_ids: set[str]) -> None:
-        """Keep received feedback with the revised project without replacing its source."""
+    def _goal_with_progress(self, state: SaveWorkState, goal: Goal) -> dict[str, Any]:
+        result = asdict(goal)
+        if goal.amendment_id:
+            result["currentWork"] = self._request_progress(state, goal.amendment_id)
+        return result
+
+    @staticmethod
+    def _request_progress(state: SaveWorkState, request_id: str) -> dict[str, Any]:
+        request = next((r for r in state.requests if r["id"] == request_id), {})
+        counts: dict[str, int] = {}
+        unknown = 0
+        for receipt in request.get("actionReceipts", {}).values():
+            if receipt["count"] is None:
+                unknown += 1
+            else:
+                operation = receipt["operation"]
+                counts[operation] = counts.get(operation, 0) + receipt["count"]
+        return {"requestId": request_id, "completedTargets": counts, "unconfirmedActions": unknown}
+
+    def record_project_receipt(self, save_id: str, goal_id: str, request_id: str, operation: str, result: dict) -> None:
+        """Bind the native receipt to its dispatch-time amendment, including late replies."""
+        command = result.get("commandId")
+        if not command:
+            return
+        count = result.get("completedCount")
+        terminal = result.get("terminalState") in {"succeeded", "partially-succeeded", "failed", "cancelled", "rejected"}
+        confirmed = count if terminal and type(count) is int and count >= 0 else None
         def mutate(state: SaveWorkState) -> None:
-            goal = self._find_goal(state, goal_id)
-            original = goal.constraints.get("playerRequestId")
-            for request in state.requests:
-                if (request.get("id") in request_ids and request.get("id") != original
-                        and request.get("origin") in {"player", "player-midflight"}
-                        and not request.get("workStopped")
-                        and request.get("goalId") in {None, goal_id}):
-                    request["goalId"] = goal_id
+            request = next((r for r in state.requests if r["id"] == request_id and r.get("goalId") == goal_id), None)
+            if request is None:
+                return
+            if any(command in r.get("actionReceipts", {}) for r in state.requests if r is not request):
+                return
+            receipts = request.setdefault("actionReceipts", {})
+            if command not in receipts or receipts[command]["count"] is None:
+                receipts[command] = {"operation": operation, "count": confirmed}
         self._mutate(save_id, mutate)
+
+    def associate_project_updates(self, save_id: str, request_ids: set[str], *, boundary: bool = False,
+                                  token: str | None = None) -> None:
+        def mutate(state: SaveWorkState) -> None:
+            decision = state.decision
+            if token and decision.get("token") != token or decision.get("finished"):
+                return
+            scope = decision.get("goalScope")
+            if boundary:
+                scope = scope or decision.get("goalId") or state.current_project_id
+                if not scope:
+                    # Legacy saves only have an implicit focus when exactly one player project exists.
+                    candidates = [g.id for g in state.goals if g.status in {"active", "completed"}
+                                  and g.constraints.get("playerRequestId")]
+                    scope = candidates[0] if len(candidates) == 1 else None
+                if scope:
+                    # Delivery alone is not an instruction to reopen a project (e.g. ordinary chat).
+                    offers = decision.setdefault("projectOffers", {})
+                    offers.update({rid: scope for rid in request_ids})
+                return
+            offers = decision.pop("projectOffers", {})
+            by_goal: dict[str, set[str]] = {}
+            for rid in request_ids | offers.keys():
+                target = scope or offers.get(rid)
+                if target:
+                    by_goal.setdefault(target, set()).add(rid)
+            for target, ids in by_goal.items():
+                self._apply_goal_feedback(state, target, ids)
+        self._mutate(save_id, mutate)
+
+    def bind_goal_feedback(self, save_id: str, goal_id: str, request_ids: set[str], *, token: str | None = None) -> None:
+        """Advance the work baseline only once for each newly associated player request."""
+        def mutate(state: SaveWorkState) -> None:
+            if token and state.decision.get("token") != token:
+                return
+            self._apply_goal_feedback(state, goal_id, request_ids)
+        self._mutate(save_id, mutate)
+
+    def _apply_goal_feedback(self, state: SaveWorkState, goal_id: str, request_ids: set[str]) -> None:
+        goal = self._find_goal(state, goal_id)
+        if goal.status == "cancelled":
+            return
+        for request in state.requests:
+            if (request["id"] not in request_ids or request["id"] == goal.constraints.get("playerRequestId")
+                    or request.get("origin") not in {"player", "player-midflight"} or request.get("workStopped")
+                    or request.get("goalId") not in {None, goal_id} or request.get("projectAmendment")):
+                continue
+            request.update(goalId=goal_id, projectAmendment=True)
+            goal.amendment_id = request["id"]
+            state.current_project_id = goal.id
+            state.decision["goalId"] = goal.id
+            if goal.status == "completed":
+                goal.status = "active"
+                goal.project.pop("phase", None)
+            if "summary" in goal.project:
+                goal.project["previousSummary"] = goal.project.pop("summary")
+            for key in ("completionObservation", "completionAssessment", "completedTaskIds"):
+                goal.project.pop(key, None)
+            goal.epoch += 1
+            goal.updated_at = _now_iso()
+            state.scheduler_epoch += 1
 
     def goal_player_request(self, save_id: str, goal_id: str) -> dict[str, Any] | None:
         """Literal original and chronological player updates, separate from the chosen plan."""

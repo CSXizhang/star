@@ -45,7 +45,7 @@ def compact_work_overview(overview: dict[str, Any]) -> dict[str, Any]:
     result["goals"] = []
     ranked_goals = sorted(goals, key=lambda g: (g.get("id") != selected_goal, g.get("status") != "active"))
     for goal in ranked_goals[:3]:
-        row = {key: goal[key] for key in ("id", "text", "source", "priority", "status") if key in goal}
+        row = {key: goal[key] for key in ("id", "text", "source", "priority", "status", "currentWork") if key in goal}
         # milestoneSpec duplicates the goal/todos; other constraints remain exact.
         row["constraints"] = {key: value for key, value in (goal.get("constraints") or {}).items() if key != "milestoneSpec"}
         project = goal.get("project") or {}
@@ -449,9 +449,10 @@ def _native_action_response(skill: str, res: dict[str, Any]) -> dict[str, Any]:
     unfulfilled_skips = [e for e in skipped_effects if not _is_satisfied_skip(e.get("reason"))]
     first_unfulfilled_reason = unfulfilled_skips[0].get("reason") if unfulfilled_skips else None
 
-    completed_count = int(res.get("completedCount") or 0)
+    reported = res.get("completedCount")
+    completed_count = reported if type(reported) is int and reported >= 0 else None
     if unfulfilled_skips and terminal in ("succeeded", "none", None):
-        terminal = "partially-succeeded" if completed_count > 0 else "rejected"
+        terminal = "partially-succeeded" if completed_count else "rejected"
 
     if status == "executing" or terminal == "running":
         outcome, reason = "unknown", "IN_PROGRESS"
@@ -554,8 +555,9 @@ _PLAN_OPERATION_CALLS: dict[str, tuple[str, frozenset[str]]] = {
     "craft_items": ("craft_items", frozenset({"recipe_name", "item_count", "location_id"})),
     "move_building": ("move_building", frozenset({"building_name", "tile", "location_id"})),
     "observe_farm_space": ("query_farm_space", frozenset({"location_id", "region"})),
-    "place_items": ("place_items", frozenset({"tiles", "item_id", "location_id"})),
+    "place_items": ("place_items", frozenset({"tiles", "item_id", "location_id", "inventory_slot"})),
     "remove_items": ("remove_items", frozenset({"tiles", "item_id", "location_id"})),
+    "rotate_furniture": ("rotate_furniture", frozenset({"tiles", "item_id", "location_id"})),
     "observe_machines": ("query_machines", frozenset({"location_id"})),
     "observe_production": ("query_production", frozenset({"location_id"})),
     "observe_building_services": ("query_building_services", frozenset({"location_id"})),
@@ -671,7 +673,7 @@ CAPABILITY_GROUPS: dict[str, tuple[str, ...]] = {
         "cut_grass",
         "pickup_items",
     ),
-    "farm_space": ("observe_map_image", "observe_farm_space", "place_items", "remove_items", "move_building"),
+    "farm_space": ("observe_map_image", "observe_farm_space", "place_items", "rotate_furniture", "remove_items", "move_building"),
     "crafting": ("observe_crafting", "craft_items"),
     "building_services": ("observe_building_services", "build_building", "upgrade_building", "purchase_animal"),
     "forestry": ("chop_tree",),

@@ -268,6 +268,78 @@ def test_wait_uses_existing_action_entry_and_validates_duration(tmp_path, mock_s
     asyncio.run(run())
 
 
+def test_amended_project_replays_two_delivery_segments_without_reusing_old_progress(tmp_path, monkeypatch, mock_scheduler):
+    """Reduced from pr17-work-delivery-01/attempt-{01,02}/tool-calls.json (no private artifacts required)."""
+    from stardew_ai_runtime.turn_messages import exchange
+    from stardew_ai_runtime.work_state import WorkStore
+
+    store = _grant_decision(tmp_path, mock_scheduler)
+    sid = 'mock-save-123'
+    store.record_request(sid, 'original', 'Rework the shared space')
+    # A legacy save has a finished player project but no persisted focus pointer.
+    goal = store.add_goal(sid, 'original layout', source='agent')
+    store.bind_goal_request(sid, goal.id, 'original')
+    store.complete_goal(sid, goal.id, project={'summary': 'finished previously'}, completion_observation={})
+    monkeypatch.setenv('STARDEW_DECISION_TOKEN', 'decision-1')
+    monkeypatch.setenv('STARDEW_LIFE_TURN_ID', 'turn')
+    monkeypatch.setenv('STARDEW_LIFE_SAVE_ID', sid)
+    (tmp_path / 'data/life-turn.json').write_text(json.dumps({'requestId': 'turn', 'saveId': sid}))
+
+    async def run():
+        server = create_mcp_server(run_dir=tmp_path, scheduler=mock_scheduler, surface='light')
+        async def change(**arguments):
+            _, result = await server.call_tool('manage_arrangements', {'change': {'manage_goal': arguments}})
+            return result
+        async def deliver(rid):
+            store.record_request(sid, rid, 'Update the shared space')
+            exchange(tmp_path / 'data/turn-messages.json', 'turn', sid, publish=[{'requestId': rid, 'text': rid}])
+            assert (await change(action='list'))['playerMessages'][0]['requestId'] == rid
+        async def submit(operation, command, completed, terminal, size):
+            args = {'tiles': [{'x': x, 'y': 2} for x in range(size)]}
+            if operation in {'place_items', 'rotate_furniture'}:
+                args['item_id'] = '(O)328'
+            receipt = {'commandId': command, 'terminalState': terminal, 'completedCount': completed, 'effects': []}
+            setattr(mock_scheduler, operation, AsyncMock(return_value=receipt))
+            await server.call_tool('submit_work', {'action': {operation: args}})
+
+        await deliver('first')
+        assert store.state(sid).goals[0].status == 'completed'  # Reading a chat message alone is not project work.
+        for index, (op, count) in enumerate([('clear_debris', 2), ('place_items', 6),
+                                              ('place_items', 1), ('place_items', 7)]):
+            await submit(op, f'a{index}', count, 'succeeded', count)
+        created = await change(action='create', text='updated layout')
+        assert created['goal']['id'] == goal.id and len(store.state(sid).goals) == 1
+        assert store.overview(sid)['goals'][0]['currentWork']['completedTargets'] == {'place_items': 14, 'clear_debris': 2}
+        await change(action='complete', goal_id=goal.id, project={'summary': 'expanded'})
+        await deliver('second')
+        await change(action='resume', goal_id=goal.id)
+        await submit('clear_debris', 'b0', 0, 'rejected', 2)
+        await submit('place_items', 'b1', 0, 'rejected', 6)
+        with pytest.raises(ToolError, match='PROJECT_NO_NEW_EXECUTION'):
+            await change(action='complete', goal_id=goal.id)
+        fresh = WorkStore(store.state_path)
+        record = fresh.overview(sid)['goals'][0]
+        assert record['currentWork']['completedTargets'] == {'place_items': 0, 'clear_debris': 0}
+        assert 'summary' not in record['project'] and record['project']['previousSummary'] == 'expanded'
+        assert [r['requestId'] for r in fresh.goal_player_request(sid, goal.id)['updates']] == ['first', 'second']
+        mock_scheduler.execute_wait = AsyncMock(return_value={"commandId": "clock", "terminalState": "succeeded", "completedCount": 1})
+        await server.call_tool('submit_work', {'action': {'wait': {'game_minutes': 10}}})
+        with pytest.raises(ToolError, match='PROJECT_NO_NEW_EXECUTION'):
+            await change(action='complete', goal_id=goal.id)
+        await submit('rotate_furniture', 'rotation', None, 'succeeded', 1)
+        assert fresh.overview(sid)['goals'][0]['currentWork']['unconfirmedActions'] == 1
+        await submit('rotate_furniture', 'rotation', 0, 'running', 1)
+        assert fresh.overview(sid)['goals'][0]['currentWork']['unconfirmedActions'] == 1
+        await submit('rotate_furniture', 'rotation', 1, 'succeeded', 1)
+        await submit('rotate_furniture', 'rotation', 1, 'succeeded', 1)
+        assert fresh.overview(sid)['goals'][0]['currentWork']['completedTargets']['rotate_furniture'] == 1
+        mock_scheduler.execute_hoe_tiles = AsyncMock(return_value={"commandId": "soil", "terminalState": "succeeded", "completedCount": 1})
+        await server.call_tool('submit_work', {'action': {'hoe_tiles': {'tiles': [{'x': 0, 'y': 2}]}}})
+        assert fresh.list_goals(sid)[0]['currentWork']['completedTargets']['hoe_tiles'] == 1
+        await change(action='complete', goal_id=goal.id, project={'summary': 'new orientation'})
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('operation, method_name', [('clear_debris', 'clear_debris'), ('water_tiles', 'execute_tiles')])
 def test_typed_action_executes_now_and_rechecks_authority(tmp_path, monkeypatch, mock_scheduler, operation, method_name):
     store = _grant_decision(tmp_path, mock_scheduler)

@@ -81,8 +81,11 @@ def test_layout_dispatch_keeps_partial_native_result_and_command_identity():
         sched = CompanionScheduler.__new__(CompanionScheduler)
         partial = {"outcome": "partial", "effects": [{"x": 2, "y": 3}], "failedCount": 1}
         sched._execute_native_action = AsyncMock(return_value=partial)
-        result = await sched.place_items([{ "x": 2, "y": 3}], "(O)328", command_id="stable")
+        result = await sched.place_items([{ "x": 2, "y": 3}], "(O)328", command_id="stable", inventory_slot=3)
         assert result == partial
+        assert sched._execute_native_action.call_args.args[1]["inventorySlot"] == 3
+        with pytest.raises(PolicyViolationError):
+            await sched.place_items([{"x": 2, "y": 3}], "(O)328", inventory_slot=True)
         assert sched._execute_native_action.call_args.kwargs["command_id"] == "stable"
         with pytest.raises(PolicyViolationError):
             await sched.remove_items([{ "x": 2, "y": 3}], "")

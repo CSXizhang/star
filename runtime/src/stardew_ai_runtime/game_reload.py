@@ -69,12 +69,23 @@ def _reconcile(name: str, record: dict[str, Any], committed: dict[str, Any], loa
                       outbox=restored_outbox,
                       archive=committed.get("archive", []), branchFailures=[],
                       lastSettledDay=loaded_day, schedulerEpoch=int(record.get("schedulerEpoch", 0)) + 1)
+        saved_requests = {r["id"]: r for r in committed.get("requests", [])}
+        for request in record.get("requests", []):
+            request.pop("actionReceipts", None)
+            if "actionReceipts" in saved_requests.get(request["id"], {}):
+                request["actionReceipts"] = copy.deepcopy(saved_requests[request["id"]]["actionReceipts"])
         saved_goals = {g["id"]: g for g in committed.get("goals", [])}
         for goal in record.get("goals", []):
-            if goal.get("status") == "completed" and saved_goals.get(goal["id"], {}).get("status") != "completed":
+            saved = saved_goals.get(goal["id"], {})
+            if goal.get("status") == "completed" and (saved.get("status") != "completed"
+                                                      or saved.get("amendment_id") != goal.get("amendment_id")):
                 goal["status"] = "active"
                 goal["project"] = {**goal.get("project", {}), "phase": "needs-revalidation",
                                    "completionAssessment": None, "completedTaskIds": []}
+                notes = goal["project"]
+                notes.pop("completionObservation", None)
+                if "summary" in notes:
+                    notes["previousSummary"] = notes.pop("summary")
             goal["epoch"] = int(goal.get("epoch", 0)) + 1
             # Project notes can mix player plans and inferred completion. Keep
             # them for intent, but explicitly invalidate their world evidence.

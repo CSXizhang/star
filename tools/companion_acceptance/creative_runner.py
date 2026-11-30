@@ -207,7 +207,9 @@ def bind_goal(state, request, baseline_ids, calls):
     """Bind a real project root, never the latest goal or an arbitrary child."""
     goals = {goal["id"]: goal for goal in state.get("goals", [])}
     direct = request.get("goalId")
-    if direct and direct in goals and direct not in baseline_ids:
+    if direct and direct in goals and (direct not in baseline_ids or request.get("id")
+                                      and any(r.get("id") == request["id"] and r.get("goalId") == direct
+                                              for r in state.get("requests", []))):
         return direct, "request.goalId"
     created = {}
     for call in calls:
@@ -384,6 +386,7 @@ class CreativeRunner(Runner):
         super().__init__(run, case, None, cases_file)
         self.dispatched = False
         self.handoff_attempted = False
+        self.ledger_offset = 0
         self.goal_id = None
         self.request_record = None
         self.last_project = None
@@ -499,6 +502,7 @@ class CreativeRunner(Runner):
         self.baseline_requests = {request["id"] for request in baseline.get("requests", [])}
         self.command_offset = len(rows(self.mod / "chat_commands.jsonl"))
         self.trace_offset = len(provider_trace(self.mod))
+        self.ledger_offset = len(rows(self.evidence / "creative-farm-ledger.jsonl"))
         self.usage_offset = len(rows(self.mod / "data/context-usage.jsonl"))
         # The UI may consume F9 even if its receipt is lost. Cleanup must run
         # after this point independently of whether chat submission succeeds.
@@ -555,11 +559,12 @@ class CreativeRunner(Runner):
         current_request = next((request for request in state.get("requests", []) if request.get("id") == self.request_record["id"]), self.request_record)
         calls = summarize_trace(initial_turn_trace(trace, self.request_record["id"], self.prompt))["toolCalls"]
         bound, source = bind_goal(state, current_request, self.baseline_goals, calls)
-        if self.goal_id is None and bound:
+        if bound and bound != self.goal_id and (self.goal_id is None or source == "request.goalId"):
+            if self.goal_id is not None:
+                self.report.setdefault("previousProjectBindings", []).append(self.goal_id)
+                self.report.pop("completionRequestId", None)
             self.goal_id = bound
             self.report["projectBinding"] = {"goalId": bound, "source": source, "requestId": self.request_record["id"]}
-        elif bound and bound != self.goal_id:
-            raise RuntimeError("Initial brief changed its project binding")
         goal = next((goal for goal in state.get("goals", []) if goal.get("id") == self.goal_id), None)
         self.record_project(goal)
         return goal
@@ -666,7 +671,7 @@ class CreativeRunner(Runner):
             self.report["providerSessions"] = sorted(sessions)
             if len(sessions) > 1:
                 raise RuntimeError("Creative project changed provider session")
-            ledger = rows(self.evidence / "creative-farm-ledger.jsonl")
+            ledger = rows(self.evidence / "creative-farm-ledger.jsonl")[self.ledger_offset:]
             checks = world_checks(self.report["before"], sample, self.criteria, ledger)
             if self.report.get("referenceImages"):
                 returned = set()
@@ -763,7 +768,8 @@ class CreativeRunner(Runner):
             commands = self.commands()
             completion_request = self.report.get("completionRequestId")
             for goal in goals:
-                if goal.get("id") in self.baseline_goals or self.goal_id is not None and goal.get("id") != self.goal_id:
+                if (goal.get("id") != self.goal_id if self.goal_id is not None
+                        else goal.get("id") in self.baseline_goals):
                     continue
                 if goal.get("status") == "cancelled" or completion_request and goal.get("status") != "completed":
                     return
@@ -809,7 +815,8 @@ class CreativeRunner(Runner):
         after = await self.freeze_for_delivery()
         self.report["after"] = after
         checks = self.report["checks"]
-        checks.update(world_checks(self.report["before"], after, self.criteria, rows(self.evidence / "creative-farm-ledger.jsonl")))
+        checks.update(world_checks(self.report["before"], after, self.criteria,
+                                   rows(self.evidence / "creative-farm-ledger.jsonl")[self.ledger_offset:]))
         if self.goal_id is not None:
             goal = next((goal for goal in self.state().get("goals", []) if goal.get("id") == self.goal_id), None)
             self.record_project(goal)

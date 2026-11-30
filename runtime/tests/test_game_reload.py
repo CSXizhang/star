@@ -68,6 +68,23 @@ def test_reload_preserves_intent_and_paid_usage_but_invalidates_work(tmp_path, c
     assert pending_game_load(tmp_path, "other", "new-session") is None
 
 
+def test_reload_keeps_only_amendment_receipts_present_in_loaded_world(tmp_path):
+    receipt = {"operation": "place_items", "count": 2}
+    saved_request = {"id": "update", "goalId": "g", "actionReceipts": {"saved": receipt}}
+    work = {"currentProjectId": "g", "goals": [{"id": "g", "status": "completed", "amendment_id": "update",
+            "project": {"summary": "finished after save", "completionObservation": {"worldRevision": 42}}}],
+            "requests": [{**saved_request, "actionReceipts": {"saved": receipt, "after-save": receipt}}]}
+    write(tmp_path / "data/work-state.json", {"farm": work})
+    restore_game_load(tmp_path, request(tmp_path, {"work-state.json": {
+        "goals": [{"id": "g", "status": "active", "amendment_id": "update"}], "requests": [saved_request]}}))
+    restored = json.loads((tmp_path / "data/work-state.json").read_text(encoding="utf-8"))["farm"]
+    goal = restored["goals"][0]
+    assert restored["currentProjectId"] == "g" and goal["status"] == "active"
+    assert restored["requests"][0]["actionReceipts"] == {"saved": receipt}
+    assert goal["project"]["previousSummary"] == "finished after save"
+    assert "completionObservation" not in goal["project"] and "summary" not in goal["project"]
+
+
 def test_reload_history_is_complete_paginated_and_scoped(tmp_path):
     archive = tmp_path / "data/conversations/reloads/history.json"
     entries = [{"Text": str(i) + "很长的原话" * 150, "IsPlayer": i % 2 == 0} for i in range(231)]

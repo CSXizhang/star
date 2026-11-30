@@ -174,7 +174,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                     "terminalState": "running",
                     "inProgress": True,
                     "targetCount": res.get("targetCount", 0),
-                    "completedCount": res.get("completedCount", 0),
+                    "commandId": res.get("commandId"),
+                    "completedCount": res.get("completedCount"),
                     "remainingMatureCount": res.get("remainingMatureCount"),
                     "fresh": False,
                     "message": res.get("message") or f"Harvest task is executing on companion (taskId={res.get('taskId')}).",
@@ -199,7 +200,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
             response = {
                 "status": "executed",
                 "terminalState": res.get("terminalState", "unknown"),
-                "completedCount": res.get("completedCount", 0),
+                "commandId": res.get("commandId"),
+                "completedCount": res.get("completedCount"),
                 "skippedCount": res.get("skippedCount", 0),
                 "failedCount": res.get("failedCount", 0),
                 "targetCount": res.get("targetCount", 0),
@@ -255,7 +257,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                     "taskId": res.get("taskId"),
                     "terminalState": "running",
                     "inProgress": True,
-                    "completedCount": res.get("completedCount", 0),
+                    "commandId": res.get("commandId"),
+                    "completedCount": res.get("completedCount"),
                     "fresh": False,
                     "message": res.get("message") or f"Deposit task is executing on companion (taskId={res.get('taskId')}).",
                     "details": res.get("details"),
@@ -292,7 +295,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                 "status": "executed",
                 "taskId": res.get("taskId"),
                 "terminalState": res.get("terminalState", "unknown"),
-                "completedCount": res.get("completedCount", 0),
+                "commandId": res.get("commandId"),
+                "completedCount": res.get("completedCount"),
                 "skippedCount": res.get("skippedCount", 0),
                 "failedCount": res.get("failedCount", 0),
                 "chest": chest_summary,
@@ -346,7 +350,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                     "taskId": res.get("taskId"),
                     "terminalState": "running",
                     "inProgress": True,
-                    "completedCount": res.get("completedCount", 0),
+                    "commandId": res.get("commandId"),
+                    "completedCount": res.get("completedCount"),
                     "fresh": False,
                     "message": res.get("message") or f"Withdraw task is executing on companion (taskId={res.get('taskId')}).",
                     "details": res.get("details"),
@@ -384,7 +389,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                 "status": "executed",
                 "taskId": res.get("taskId"),
                 "terminalState": res.get("terminalState", "unknown"),
-                "completedCount": res.get("completedCount", 0),
+                "commandId": res.get("commandId"),
+                "completedCount": res.get("completedCount"),
                 "skippedCount": res.get("skippedCount", 0),
                 "failedCount": res.get("failedCount", 0),
                 "chest": chest_summary,
@@ -441,7 +447,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                 "status": "executed",
                 "taskId": res.get("taskId"),
                 "terminalState": res.get("terminalState", "unknown"),
-                "completedCount": res.get("completedCount", 0),
+                "commandId": res.get("commandId"),
+                "completedCount": res.get("completedCount"),
                 "skippedCount": res.get("skippedCount", 0),
                 "failedCount": res.get("failedCount", 0),
                 "chest": chest_summary,
@@ -478,7 +485,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                     "taskId": res.get("taskId"),
                     "terminalState": "running",
                     "inProgress": True,
-                    "completedCount": res.get("completedCount", 0),
+                    "commandId": res.get("commandId"),
+                    "completedCount": res.get("completedCount"),
                     "fresh": False,
                     "message": res.get("message") or f"Hoe task is executing on companion (taskId={res.get('taskId')}).",
                     "details": res.get("details"),
@@ -515,7 +523,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                 "status": "executed",
                 "taskId": res.get("taskId"),
                 "terminalState": res.get("terminalState", "unknown"),
-                "completedCount": res.get("completedCount", 0),
+                "commandId": res.get("commandId"),
+                "completedCount": res.get("completedCount"),
                 "skippedCount": res.get("skippedCount", 0),
                 "failedCount": res.get("failedCount", 0),
                 "affectedTiles": affected_tiles,
@@ -553,7 +562,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                     "taskId": res.get("taskId"),
                     "terminalState": "running",
                     "inProgress": True,
-                    "completedCount": res.get("completedCount", 0),
+                    "commandId": res.get("commandId"),
+                    "completedCount": res.get("completedCount"),
                     "fresh": False,
                     "message": res.get("message") or f"Planting task is executing on companion (taskId={res.get('taskId')}).",
                     "details": res.get("details"),
@@ -603,7 +613,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
 
             response = {
                 "terminalState": res.get("terminalState", "unknown"),
-                "completedCount": res.get("completedCount", 0),
+                "commandId": res.get("commandId"),
+                "completedCount": res.get("completedCount"),
                 "skippedCount": res.get("skippedCount", 0),
                 "failedCount": res.get("failedCount", 0),
                 "plantedTiles": planted_tiles,
@@ -645,7 +656,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                     "taskId": res.get("taskId"),
                     "terminalState": "running",
                     "inProgress": True,
-                    "completedCount": res.get("completedCount", 0),
+                    "commandId": res.get("commandId"),
+                    "completedCount": res.get("completedCount"),
                     "fresh": False,
                     "message": res.get("message") or f"Shipping task is executing on companion (taskId={res.get('taskId')}).",
                     "details": res.get("details"),
@@ -663,7 +675,8 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
                 "status": "executed",
                 "taskId": res.get("taskId"),
                 "terminalState": res.get("terminalState", "unknown"),
-                "completedCount": res.get("completedCount", 0),
+                "commandId": res.get("commandId"),
+                "completedCount": res.get("completedCount"),
                 "skippedCount": res.get("skippedCount", 0),
                 "failedCount": res.get("failedCount", 0),
                 "estimatedValue": estimated_total_value,
@@ -1019,9 +1032,11 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
             raise ToolError(str(ex)) from None
 
     @mcp.tool()
-    async def place_items(tiles: Annotated[list[TileXY], BeforeValidator(_unwrap_item_array)], item_id: str, location_id: str = "Farm") -> dict[str, Any]:
+    async def place_items(tiles: Annotated[list[TileXY], BeforeValidator(_unwrap_item_array)], item_id: str,
+                          location_id: str = "Farm", inventory_slot: Annotated[int, Field(strict=True, ge=0)] | None = None) -> dict[str, Any]:
         """Place copies of one real backpack item at the declared tiles.
 
+        Pass inventory_slot to select the observed instance when several items share its ID.
         Walk to an adjacent standing tile, then apply native placement rules,
         inventory consumption and partial results. Read nearbyOperationAccess in the
         receipt: a valid placement can block an older machine/chest. Re-observe
@@ -1030,7 +1045,16 @@ def register_native_tools(mcp: FastMCP, sched: CompanionScheduler, record_observ
         existing objects, trees, crops and entrances remain protected.
         """
         try:
-            return await sched.place_items(tiles=_tile_dicts(tiles), item_id=item_id, location_id=location_id)
+            selection = {"inventory_slot": inventory_slot} if inventory_slot is not None else {}
+            return await sched.place_items(tiles=_tile_dicts(tiles), item_id=item_id, location_id=location_id, **selection)
+        except (PolicyViolationError, SchedulerError) as ex:
+            raise ToolError(str(ex)) from None
+
+    @mcp.tool()
+    async def rotate_furniture(tiles: Annotated[list[TileXY], BeforeValidator(_unwrap_item_array)], item_id: str, location_id: str = "Farm") -> dict[str, Any]:
+        """Rotate matching furniture one native orientation at each observed anchor. Reobserve its new footprint."""
+        try:
+            return await sched.rotate_furniture(tiles=_tile_dicts(tiles), item_id=item_id, location_id=location_id)
         except (PolicyViolationError, SchedulerError) as ex:
             raise ToolError(str(ex)) from None
 

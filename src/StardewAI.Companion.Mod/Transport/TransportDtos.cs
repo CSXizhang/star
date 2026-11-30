@@ -497,6 +497,9 @@ public sealed record WaterZoneParameters(
     [JsonPropertyName("itemId")]
     public string? ItemId { get; init; }
 
+    [JsonPropertyName("inventorySlot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? InventorySlot { get; init; }
+
     [JsonPropertyName("recipeName")]
     public string? RecipeName { get; init; }
 

@@ -43,6 +43,7 @@ public sealed class NativeActionStepResult
     public string? ItemId { get; }
     public int ItemCount { get; }
     public IReadOnlyList<NativeCollectedItem>? CollectedItems { get; }
+    public NativeFurnitureChange? Furniture { get; }
     public int TotalCost { get; }
     public bool PlayerActionRequired { get; }
 
@@ -59,7 +60,7 @@ public sealed class NativeActionStepResult
         int itemCount,
         bool playerActionRequired,
         bool inProgress = false, int totalCost = 0,
-        IReadOnlyList<NativeCollectedItem>? collectedItems = null)
+        IReadOnlyList<NativeCollectedItem>? collectedItems = null, NativeFurnitureChange? furniture = null)
     {
         Success = success;
         PreconditionFailed = preconditionFailed;
@@ -74,6 +75,7 @@ public sealed class NativeActionStepResult
         PlayerActionRequired = playerActionRequired;
         InProgress = inProgress;
         TotalCost = totalCost;
+        Furniture = furniture;
         CollectedItems = collectedItems;
     }
 
@@ -85,8 +87,8 @@ public sealed class NativeActionStepResult
         string? itemId = null,
         int itemCount = 0,
         bool playerActionRequired = false, int totalCost = 0,
-        IReadOnlyList<NativeCollectedItem>? collectedItems = null) =>
-        new(true, false, null, null, state, staminaCost, waterUsed, waterGained, itemId, itemCount, playerActionRequired, totalCost: totalCost, collectedItems: collectedItems);
+        IReadOnlyList<NativeCollectedItem>? collectedItems = null, NativeFurnitureChange? furniture = null) =>
+        new(true, false, null, null, state, staminaCost, waterUsed, waterGained, itemId, itemCount, playerActionRequired, totalCost: totalCost, collectedItems: collectedItems, furniture: furniture);
 
     public static NativeActionStepResult Precondition(
         string reason,
@@ -118,6 +120,9 @@ public sealed class NativeActionStepResult
 /// </summary>
 public interface INativeActionAdapter
 {
+    /// <summary>Native hit tiles in the same observed obstacle footprint.</summary>
+    IReadOnlyList<NativeActionTarget> GetInteractionTargets(IFarmerActor actor, NativeActionRequest request, NativeActionTarget target) => new[] { target };
+
     /// <summary>The real tool used for this target, or null for a non-tool action.</summary>
     string? GetAnimationTool(IFarmerActor actor, NativeActionRequest request, NativeActionTarget target) => null;
 

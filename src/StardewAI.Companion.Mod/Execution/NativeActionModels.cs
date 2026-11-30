@@ -28,7 +28,8 @@ public enum NativeActionKind
     BuildBuilding,
     UpgradeBuilding,
     PurchaseAnimal,
-    MoveBuilding
+    MoveBuilding,
+    RotateFurniture,
 }
 
 /// <summary>
@@ -75,10 +76,13 @@ public sealed record NativeActionRequest(
     string? AnimalType = null,
     string? AnimalName = null,
     int? BudgetLimit = null,
-    TileCoordinate? DestinationTile = null
+    TileCoordinate? DestinationTile = null,
+    int? InventorySlot = null
 );
 
 public sealed record NativeCollectedItem(string ItemId, int Quality, int Count);
+
+public sealed record NativeFurnitureChange(int Rotation, int AnchorX, int AnchorY, int? InventorySlot, int InventoryDelta);
 
 public sealed record NativeActionEffect(
     string Target,
@@ -87,7 +91,7 @@ public sealed record NativeActionEffect(
     string? ItemId = null,
     int Count = 0,
     TileCoordinate? Tile = null,
-    IReadOnlyList<NativeCollectedItem>? CollectedItems = null
+    IReadOnlyList<NativeCollectedItem>? CollectedItems = null, NativeFurnitureChange? Furniture = null
 );
 
 public sealed class NativeActionResult
@@ -182,6 +186,7 @@ public sealed class NativeActionResult
                 entry["stack"] = effect.Count;
             if (effect.CollectedItems is not null)
                 entry["collectedItems"] = DescribeCollectedItems(effect.CollectedItems);
+            if (effect.Furniture is not null) entry["furniture"] = effect.Furniture;
             effects.Add(entry);
         }
 
@@ -256,6 +261,7 @@ public sealed class NativeActionResult
             entry["count"] = effect.Count;
         if (effect.CollectedItems is not null)
             entry["collectedItems"] = DescribeCollectedItems(effect.CollectedItems);
+        if (effect.Furniture is not null) entry["furniture"] = effect.Furniture;
         return entry;
     }
 

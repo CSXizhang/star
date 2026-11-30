@@ -224,7 +224,7 @@ public sealed class IdempotencyManager
             var extras = System.Text.Json.JsonSerializer.SerializeToNode(payload.Parameters)!.AsObject();
             foreach (string key in new[] { "locationId", "tiles", "chestTile", "itemIds" }) extras.Remove(key);
             sb.Append(extras.ToJsonString()).Append('|');
-            if (payload.SkillId is "place-items" or "remove-items")
+            if (payload.SkillId is "place-items" or "remove-items" or "rotate-furniture")
                 sb.Append(System.Text.Json.JsonSerializer.Serialize(payload.Parameters.Tiles)).Append('|');
         }
 

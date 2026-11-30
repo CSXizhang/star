@@ -1240,13 +1240,13 @@ public sealed class WebSocketTransportServer : ITransportServer
         }
         // Unknown skills pass shape validation here; the handler rejects them as UNSUPPORTED_SKILL.
 
-        if ((skillId == "place-items" || skillId == "remove-items") &&
+        if ((skillId == "place-items" || skillId == "remove-items" || skillId == "rotate-furniture") &&
             (string.IsNullOrWhiteSpace(payload.Parameters.ItemId) || payload.Parameters.Tiles is not { Count: > 0 and <= 64 }))
         {
             error = "Construction requires itemId and 1-64 explicit tiles.";
             return false;
         }
-        bool isNativeTiled = skillId is "place-items" or "remove-items" or "chop-tree" or "cut-grass" || string.Equals(skillId, "refill-watering-can", StringComparison.OrdinalIgnoreCase) ||
+        bool isNativeTiled = skillId is "place-items" or "remove-items" or "rotate-furniture" or "chop-tree" or "cut-grass" || string.Equals(skillId, "refill-watering-can", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(skillId, "apply-fertilizer", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(skillId, "clear-debris", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(skillId, "pickup-items", StringComparison.OrdinalIgnoreCase) ||

@@ -68,6 +68,23 @@ def test_reload_preserves_intent_and_paid_usage_but_invalidates_work(tmp_path, c
     assert pending_game_load(tmp_path, "other", "new-session") is None
 
 
+def test_reload_keeps_only_amendment_receipts_present_in_loaded_world(tmp_path):
+    receipt = {"operation": "place_items", "count": 2}
+    saved_request = {"id": "update", "goalId": "g", "actionReceipts": {"saved": receipt}}
+    work = {"currentProjectId": "g", "goals": [{"id": "g", "status": "completed", "amendment_id": "update",
+            "project": {"summary": "finished after save", "completionObservation": {"worldRevision": 42}}}],
+            "requests": [{**saved_request, "actionReceipts": {"saved": receipt, "after-save": receipt}}]}
+    write(tmp_path / "data/work-state.json", {"farm": work})
+    restore_game_load(tmp_path, request(tmp_path, {"work-state.json": {
+        "goals": [{"id": "g", "status": "active", "amendment_id": "update"}], "requests": [saved_request]}}))
+    restored = json.loads((tmp_path / "data/work-state.json").read_text(encoding="utf-8"))["farm"]
+    goal = restored["goals"][0]
+    assert restored["currentProjectId"] == "g" and goal["status"] == "active"
+    assert restored["requests"][0]["actionReceipts"] == {"saved": receipt}
+    assert goal["project"]["previousSummary"] == "finished after save"
+    assert "completionObservation" not in goal["project"] and "summary" not in goal["project"]
+
+
 def test_reload_history_is_complete_paginated_and_scoped(tmp_path):
     archive = tmp_path / "data/conversations/reloads/history.json"
     entries = [{"Text": str(i) + "很长的原话" * 150, "IsPlayer": i % 2 == 0} for i in range(231)]
@@ -134,3 +151,27 @@ def test_reload_repairs_only_exact_linked_choices_without_replaying_work(tmp_pat
     assert [n["id"] for n in restored.unresolved_player_notices("farm")] == [second["id"]]
     assert not restored.state("farm").tasks
     assert recover_recorded_choices(tmp_path, "farm") == 0
+
+
+@pytest.mark.parametrize("has_runtime", [False, True])
+def test_native_checkpoint_keeps_completed_project_and_human_control(tmp_path, has_runtime):
+    goal = {"id": "farm-project", "kind": "stage", "status": "completed",
+            "project": {"phase": "completed", "summary": "Built farm", "remaining": []}}
+    work = {"goals": [goal]}
+    if has_runtime:
+        write(tmp_path / "data/work-state.json", {"farm": work})
+    write(tmp_path / "data/autonomy-state.json", {"farm": {"paused": True}})
+    restore_game_load(tmp_path, request(tmp_path, {"work-state.json": work}))
+    restored = json.loads((tmp_path / "data/work-state.json").read_text())["farm"]["goals"][0]
+    assert restored["status"] == "completed"
+    assert restored["project"]["phase"] == "completed"
+    assert restored["project"]["requiresWorldRevalidation"] is True
+    assert json.loads((tmp_path / "data/autonomy-state.json").read_text())["farm"]["paused"] is True
+
+
+def test_reload_does_not_restore_explicitly_cleared_intent(tmp_path):
+    write(tmp_path / "data/work-state.json", {"farm": {}})
+    saved = {"goals": [{"id": "old", "status": "completed", "text": "Old project"}]}
+    restore_game_load(tmp_path, request(tmp_path, {"work-state.json": saved}))
+    restored = json.loads((tmp_path / "data/work-state.json").read_text())["farm"]
+    assert not restored.get("goals")

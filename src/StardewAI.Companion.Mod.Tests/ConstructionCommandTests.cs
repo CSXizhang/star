@@ -26,6 +26,7 @@ public class ConstructionCommandTests
     [Theory]
     [InlineData("place-items")]
     [InlineData("remove-items")]
+    [InlineData("rotate-furniture")]
     public void MissingExpectedIdentityRejectsBeforeAnyNativeAction(string skill)
     {
         var (coordinator, adapter) = Harness();
@@ -33,6 +34,19 @@ public class ConstructionCommandTests
         Assert.False(coordinator.TryAcceptSkillExecute(payload, Envelope(), out var rejection));
         Assert.Equal("INVALID_PARAMETERS", rejection!.Error!.Code);
         Assert.Equal(0, adapter.CallCount);
+    }
+
+    [Fact]
+    public void RotateDispatchesToObservedAnchorThroughTheNativeController()
+    {
+        var (coordinator, adapter) = Harness();
+        var anchor = new TileCoordinate(10, 11);
+        var parameters = new WaterZoneParameters("Farm", new() { new(anchor.X, anchor.Y) }) { ItemId = "(F)12" };
+        Assert.True(coordinator.TryAcceptSkillExecute(Payload("rotate-furniture", parameters), Envelope(), out _));
+        for (int tick = 0; tick < 100; tick++) coordinator.Update(null, tick);
+        var call = Assert.Single(adapter.Calls);
+        Assert.Equal(NativeActionKind.RotateFurniture, call.Kind);
+        Assert.Equal(anchor, call.Target.Tile);
     }
 
     [Fact]

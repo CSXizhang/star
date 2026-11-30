@@ -70,16 +70,92 @@ public sealed partial class NormalNativeActionAdapter
         });
     }
 
+    private static NativeActionStepResult? FurnitureRestriction(Furniture furniture)
+    {
+        if (furniture.heldObject.Value is not null || furniture is StorageFurniture storage && storage.heldItems.Any(i => i is not null))
+            return NativeActionStepResult.Precondition("This furniture contains items.", "protected-contents");
+        if (furniture is StorageFurniture container && container.mutex.IsLocked())
+            return NativeActionStepResult.Precondition("Storage is currently in use.", "storage-in-use");
+        return null;
+    }
+
+    private static NativeActionStepResult? CheckFurnitureHandling(Furniture furniture, Farmer farmer, string? expectedId)
+    {
+        if (!SameItem(furniture.QualifiedItemId, expectedId))
+            return NativeActionStepResult.Precondition("Furniture identity changed.", "target-changed");
+        if (Game1.IsMultiplayer)
+            return NativeActionStepResult.Precondition("Furniture handling requires single-player ownership.", "multiplayer-furniture");
+        if (FurnitureRestriction(furniture) is { } refusal) return refusal;
+        // The base hook invokes the transfer synchronously. Overrides may acquire a lock
+        // and invoke their callback on a later tick, beyond this action's ownership.
+        Action<Action<Furniture>> removalHook = furniture.AttemptRemoval;
+        if (removalHook.Method.DeclaringType != typeof(Furniture))
+            return NativeActionStepResult.Precondition("This furniture requires a specialized native removal hook.", "unsupported-furniture-type");
+        if (!furniture.canBeRemoved(farmer))
+            return NativeActionStepResult.Precondition("Native furniture removal rules refuse handling.", "native-removal-refused");
+        return null;
+    }
+
+    private NativeActionStepResult RotateFurniture(IFarmerActor actor, NativeActionRequest request, NativeActionTarget target)
+    {
+        var loc = ResolveLocation(request.LocationId);
+        var farmer = actor.GameFarmer;
+        if (loc is null || farmer is null || !ReferenceEquals(farmer.currentLocation, loc))
+            return NativeActionStepResult.Precondition("Actor must be on the observed map.", "wrong-map");
+        if (!actor.Tile.IsAdjacentTo(target.Tile))
+            return NativeActionStepResult.Precondition("Rotation requires an adjacent standing tile.", "not-adjacent");
+        var anchor = new Vector2(target.Tile.X, target.Tile.Y);
+        var item = loc.furniture.FirstOrDefault(f => f.TileLocation == anchor);
+        if (item is null) return NativeActionStepResult.Precondition("No furniture anchored here.", "target-changed");
+        if (CheckFurnitureHandling(item, farmer, request.ItemId) is { } refusal) return refusal;
+        if (item.rotations.Value < 2)
+            return NativeActionStepResult.Precondition("This item has one native orientation.", "not-rotatable");
+
+        return InvokeIsolated(actor, request.SkillId, () =>
+        {
+            var before = item.currentRotation.Value;
+            var originalBox = item.GetBoundingBox();
+            bool verified = false;
+            try
+            {
+                item.rotate();
+                var box = item.GetBoundingBox();
+                for (int y = box.Top / 64; y <= (box.Bottom - 1) / 64; y++)
+                {
+                    for (int x = box.Left / 64; x <= (box.Right - 1) / 64; x++)
+                    {
+                        if (_observer.IsWarpOrDoorTile(request.LocationId, new(x, y)))
+                            return NativeActionStepResult.Precondition("Footprint intersects an entrance.", "protected-entrance");
+                        // Check the newly covered tiles while the original instance stays registered.
+                        // Ignore the item's own collision mask, but still check every other furnishing.
+                        var cell = new Rectangle(x * 64, y * 64, 64, 64);
+                        if (!originalBox.Intersects(cell) && (!loc.isTileOnMap(x, y)
+                            || !loc.isTilePlaceable(new(x, y)) || farmer.GetBoundingBox().Intersects(cell)
+                            || loc.IsTileBlockedBy(new(x, y), CollisionMask.All & ~CollisionMask.Furniture, CollisionMask.None)
+                            || loc.furniture.Any(other => other != item && other.GetBoundingBox().Intersects(cell))))
+                            return NativeActionStepResult.Precondition("Rotated footprint is blocked.", "rotation-blocked");
+                    }
+                }
+                verified = item.TileLocation == anchor && item.currentRotation.Value != before && loc.furniture.Contains(item);
+                if (!verified) return NativeActionStepResult.Failed("Native rotation could not be verified.");
+            }
+            finally
+            {
+                if (!verified && item.currentRotation.Value != before)
+                {
+                    item.currentRotation.Value = before;
+                    item.updateRotation();
+                }
+            }
+            return NativeActionStepResult.Succeeded("rotated", itemId: item.QualifiedItemId,
+                furniture: new(item.currentRotation.Value, (int)anchor.X, (int)anchor.Y, null, 0));
+        });
+    }
+
     private NativeActionStepResult RemoveFurniture(IFarmerActor actor, GameLocation loc, Furniture furniture, string? expectedId)
     {
         var farmer = actor.GameFarmer!;
-        if (!SameItem(furniture.QualifiedItemId, expectedId))
-            return NativeActionStepResult.Precondition("Furniture identity changed.", "target-changed");
-        // Multiplayer uses a queue owned by the local player. Do not bypass that ownership/mutex.
-        if (Game1.IsMultiplayer || furniture.GetType() != typeof(Furniture) || furniture.heldObject.Value is not null)
-            return NativeActionStepResult.Precondition("Only ordinary empty furniture in single-player supports companion pickup.", "unsupported-furniture-pickup");
-        if (!furniture.canBeRemoved(farmer))
-            return NativeActionStepResult.Precondition("Native furniture removal rules refuse pickup.", "native-removal-refused");
+        if (CheckFurnitureHandling(furniture, farmer, expectedId) is { } refusal) return refusal;
         int freeSlot = -1;
         for (int i = 0; i < farmer.Items.Count; i++) if (farmer.Items[i] is null) { freeSlot = i; break; }
         if (freeSlot < 0) return NativeActionStepResult.Precondition("Companion backpack is full.", "inventory-full");
@@ -87,12 +163,14 @@ public sealed partial class NormalNativeActionAdapter
         {
             // Same native lifecycle as removeQueuedFurniture; transfer the existing instance to the
             // detached companion rather than that method's hard-coded Game1.player receiver.
+            var anchor = furniture.TileLocation;
             furniture.performRemoveAction();
             loc.furniture.Remove(furniture);
             farmer.Items[freeSlot] = furniture;
             if (loc.furniture.Contains(furniture) || !ReferenceEquals(farmer.Items[freeSlot], furniture))
                 return NativeActionStepResult.Failed("Furniture transfer could not be verified.");
-            return NativeActionStepResult.Succeeded("removed-and-recovered", itemId: expectedId, itemCount: 1);
+            return NativeActionStepResult.Succeeded("removed-and-recovered", itemId: furniture.QualifiedItemId, itemCount: 1,
+                furniture: new(furniture.currentRotation.Value, (int)anchor.X, (int)anchor.Y, freeSlot, 1));
         });
     }
 

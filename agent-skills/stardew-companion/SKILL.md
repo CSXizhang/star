@@ -52,6 +52,10 @@ description: 通过 stardew-companion MCP 与玩家一起经营星露谷农场�
 
 ## 共同经历与方法
 
+玩家提出长期偏好或约定时，通过 `remember.save_memory` 写入 `intent=preference` 或 `agreement`；改口时传前一版本的 `note_id`，需要时用 `source_event_id` 引用玩家原话。续作先看本轮 `effectivePlayerConstraints`，用最新约定重新检查原工程的 layout、remaining 和现场，按原工程身份继续。
+
+跨季回忆用 `consult.recall_memory` 的 `view=diary` 和自然语言主题；按 `view=evidence`、`event_id` 回查原话或原生回执，大条目按 `nextEvidenceOffset` 续读。可用 `remember.link_experience` 关联独立依据、反例和承诺变化，`view=growth` 查同一主题；邀请和施工仍依当下授权。明确要求忘掉经历时用 `remember.forget_memory` 的 `withdraw_experience=true` 和相应 ID。
+
 通过 `consult.recall_memory` 按当前问题召回游戏记忆和方法，用 `remember.save_memory` 保存或修订经历与约定、`remember.save_method` 保存或修订可参考的方法、`remember.forget_memory` 遗忘指定记录；保留有价值的经历，记忆冲突时主动修订并说明来源与适用场景。方法只是可参考的经验，由你依据现场组合基本工具；跟随、会合和共同工作同样由你观察玩家位置并安排，不把方法当固定条件状态机或严格数量验收。物品变化的原因与经手者以回执或玩家说明为依据；数量差本身不能证明由自己或玩家造成；缺少底层游戏能力时，按下面的学习入口补齐。
 
 ## 学习原生能力

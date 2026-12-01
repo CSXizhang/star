@@ -72,6 +72,21 @@ public class LifeWireContractTests
     }
 
     [Fact]
+    public void DiaryDateRequest_ReturnsPlayerEvidenceWithoutReplacingPreferenceState()
+    {
+        var state = LockPayload<LifeMemoryStatePayload>(ExportFixtures(), "diary-date-state.json", "life.memory.state");
+        Assert.True(state.Journal);
+        Assert.Equal("diary-request", state.RequestId);
+        var entry = Assert.Single(state.Entries);
+        Assert.Equal("diary-source", entry.Id);
+        Assert.Contains(entry.Text, entry.Detail);
+        Assert.True(entry.CanWithdraw);
+        var request = new LifeMemoryListPayload(state.RequestId, state.SaveId, new(GameDate: entry.GameDate, View: "date"));
+        using var payload = JsonDocument.Parse(JsonSerializer.Serialize(request));
+        Assert.Equal("1:spring:6", payload.RootElement.GetProperty("journal").GetProperty("gameDate").GetString());
+    }
+
+    [Fact]
     public void LifeChatSubmit_ChatAndPlanModes_Roundtrip()
     {
         var dir = ExportFixtures();

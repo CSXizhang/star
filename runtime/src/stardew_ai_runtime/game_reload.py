@@ -215,10 +215,18 @@ def reload_context(run_dir: Path | None, save_id: str | None) -> dict[str, Any] 
     summary = _read(run_dir / "data/reload-context.json").get(save_id)
     if summary:
         work = _read(run_dir / "data/work-state.json").get(save_id, {})
-        memory = _read(run_dir / "data/companion-memory.json").get(save_id, {})
+        from .companion_memory import CompanionMemoryStore
+        from .memory_archive import MemoryArchive
+        from .memory_events import evidence_filter, game_date
+        memory = CompanionMemoryStore(run_dir / "data/companion-memory.json")
+        snapshot = _read(run_dir / "data/life-snapshot.json")
+        day = game_date(snapshot.get("payload")) if snapshot.get("saveId") == save_id else ""
+        visible = evidence_filter(MemoryArchive(run_dir), save_id, {"companion_id": ""})
+        shared = memory.effective_constraints(save_id, game_date=day or summary.get("loadedGameDate", ""),
+                                              evidence_visible=visible)
         # Read live intent, never resurrect an agreement removed after reload.
         summary = {**summary, "goals": work.get("goals", []),
-                   "agreementsAndPreferences": [e for e in memory.get("entries", []) if e.get("kind") != "event"],
+                   "agreementsAndPreferences": shared["entries"],
                    "decisions": work.get("notices", [])}
     return summary
 

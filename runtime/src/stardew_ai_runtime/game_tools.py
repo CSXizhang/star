@@ -81,7 +81,7 @@ def register_game_tools(mcp, implementations, declarations, operations, *, execu
     Query = model("GameQuery", queries)
     Action = model("GameAction", operations)
     Arrangement = model("Arrangement", {"manage_milestones", "manage_companion", "remember_intent", "manage_goal", "manage_todo", "set_autonomy", "develop_capability", "manage_capability", "prepare_capability_builder"})
-    Memory = model("Memory", {"save_memory", "save_method", "forget_memory", "record_decision_note", "answer_player_decision", "say_to_player"})
+    Memory = model("Memory", {"save_memory", "save_method", "forget_memory", "link_experience", "record_decision_note", "answer_player_decision", "say_to_player"})
     Reference = model("Reference", {"recall_memory", "query_wiki", "read_guidance", "inspect_capabilities", "read_reference_image"})
 
     async def invoke(value):

@@ -103,6 +103,8 @@ MagicMock/
 !/tools/bootstrap-dotnet.ps1
 !/tools/build-mod.ps1
 !/tools/build-release.py
+!/tools/benchmark_memory_recall.py
+!/tools/evaluate-memory-archive.py
 !/tools/install-release.ps1
 !/tools/apply-update.ps1
 !/tools/release-package.ps1

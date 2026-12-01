@@ -64,7 +64,7 @@ def test_recall_finds_older_relevant_methods_without_executing_them(tmp_path):
     store.save_note("farm", "先观察水源和绕行通路，失败时重新考虑。", companion_id="alice",
                     kind="method", title="浇水经验")
     store.save_note("farm", "玩家喜欢蓝莓", companion_id="alice")
-    found = store.recall("farm", "今天浇水", companion_id="alice", kind="method")["notes"]
+    found = store.recall("farm", "怎么浇水", companion_id="alice", kind="method")["notes"]
     assert len(found) == 1 and found[0]["title"] == "浇水经验"
     assert store.instruction_revision("farm") == 0
     assert store.recall("farm", "采矿", companion_id="alice")["notes"] == []

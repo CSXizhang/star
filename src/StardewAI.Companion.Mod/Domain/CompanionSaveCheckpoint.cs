@@ -10,6 +10,26 @@ public sealed class CompanionSaveCheckpoint
     public List<CompanionConversationEntry> Conversation { get; set; } = new();
     public CompanionActorState? Actor { get; set; }
     public Dictionary<string, string?> RuntimePartitions { get; set; } = new();
+    public string? MemoryCheckpoint { get; set; }
+
+    public static string? CaptureMemory(string modDirectory, string saveId)
+    {
+        string key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(saveId)));
+        string path = Path.Combine(modDirectory, "data", "memory-watermarks", key + ".json");
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(stream);
+            var value = doc.RootElement;
+            return value.ValueKind == JsonValueKind.Object
+                && value.TryGetProperty("saveId", out var save) && save.ValueKind == JsonValueKind.String && save.GetString() == saveId
+                && value.TryGetProperty("branchId", out var branch) && branch.ValueKind == JsonValueKind.String
+                && value.TryGetProperty("sequence", out var seq) && seq.ValueKind == JsonValueKind.Number && seq.TryGetInt64(out long n) && n >= 0
+                ? value.GetRawText() : null;
+        }
+        catch (IOException) { return null; }
+        catch (JsonException) { return null; }
+    }
 
     public static readonly string[] RuntimeFiles =
     {
@@ -51,7 +71,7 @@ public sealed class CompanionSaveCheckpoint
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temporary = path + ".tmp";
         var request = new { saveId, gameSessionId, gameDate,
-            runtimePartitions = checkpoint?.RuntimePartitions,
+            runtimePartitions = checkpoint?.RuntimePartitions, memoryCheckpoint = checkpoint?.MemoryCheckpoint,
             reloadSummary = BuildReloadSummary(priorConversation, gameDate, conversationArchive) };
         File.WriteAllText(temporary, JsonSerializer.Serialize(request));
         File.Move(temporary, path, overwrite: true);

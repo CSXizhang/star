@@ -211,7 +211,7 @@ public sealed class CompanionDashboardMenu : IClickableMenu
             });
             y += 58;
             Divider(ref y);
-            AddButton(x, y, 140, "偏好与约定", () => _actions.Memory(), quiet: true);
+            AddButton(x, y, 140, "伙伴日记 / 偏好", () => _actions.Memory(), quiet: true);
             if (contentWidth < 300) y += 56;
             AddButton(contentWidth < 300 ? x : x + 156, y, 140, _usage ? "收起用量" : "查看用量", () => _usage = !_usage, quiet: true); y += 58;
             if (_usage) Label(x, ref y, string.IsNullOrWhiteSpace(task.UsageSummary) ? "暂无用量记录。" : task.UsageSummary, contentWidth);

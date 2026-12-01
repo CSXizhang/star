@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from stardew_ai_runtime.chat_bridge import ChatBridge
+from stardew_ai_runtime.diary_bridge import diary_reply
+from stardew_ai_runtime.memory_archive import MemoryArchive
 from stardew_ai_runtime.companion_milestones import wire_node
 from stardew_ai_runtime.protocol import (
     Envelope,
@@ -37,6 +39,13 @@ def main() -> None:
         (output / name).write_text(
             json.dumps(envelope.to_mapping(), ensure_ascii=False), encoding="utf-8"
         )
+
+    archive = MemoryArchive(output)
+    archive.append(SAVE, event_id="diary-source", game_date="1:spring:6", kind="player_chat",
+                   text="留着门口的小树", speaker="player")
+    journal = {"query": "", "gameDate": "1:spring:6", "offset": 0, "sourceRef": "", "view": "date"}
+    dump("diary-date-state.json", diary_reply(bridge, "life.memory.list",
+         {"requestId": "diary-request", "saveId": SAVE, "journal": journal}, SAVE))
 
     def cs_to_py(message_type: str, payload: dict) -> Envelope:
         return Envelope(

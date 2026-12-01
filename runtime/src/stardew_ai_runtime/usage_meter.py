@@ -110,10 +110,24 @@ def append_response_receipt(run_dir: Path, *, response_id: str, request_id: str,
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
             stream.flush()
-        return True
     except OSError:
         logger.warning("Could not persist provider usage receipt")
         return False
+    if response_id:
+        from .memory_archive import MemoryArchive
+        try:
+            archive = MemoryArchive(run_dir)
+            # Recovered provider receipts can arrive seasons later. Attribute them to
+            # the originating player request when known; keep the day unknown otherwise.
+            origin = archive.evidence(save_id, request_id + ":player")
+            measured = normalize_usage(provider, usage) or {}
+            archive.record_usage(save_id, origin["gameDate"] if origin else "", category="online",
+                provider=provider, call_id=response_id, input_tokens=measured.get("input_tokens"),
+                output_tokens=measured.get("output_tokens"), cache_read=measured.get("cache_read_tokens"),
+                cache_write=measured.get("cache_creation_tokens"))
+        except (ValueError, sqlite3.Error, OSError):
+            logger.warning("Diary usage indexing deferred; original provider receipt retained", exc_info=True)
+    return True
 
 
 def _agy_fields(data: bytes) -> dict[int, list[Any]]:

@@ -1,5 +1,7 @@
 # Protocol v0.1 baseline
 
+The [companion memory contract](companion-memory.md) specifies local archive evidence, accepted corrections, journal paging, game-save checkpoints and the model's continued-project context.
+
 `schemas/protocol-v0.1.schema.json` is the source of truth for the stage 0 transport envelope.
 The baseline defines handshake, snapshot, execute, cancel, and result message shapes. It does
 not yet claim reconnect, persistence, or exactly-once delivery.

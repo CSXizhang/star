@@ -406,7 +406,7 @@ public sealed class CompanionDialogueController
             new Response("reply", "直接回复"),
             new Response("work", "当前工作 · 暂停 / 取消"),
             new Response("history", "历史记录"),
-            new Response("memory", "偏好和约定"),
+            new Response("memory", "伙伴日记 · 偏好和约定"),
             new Response("settings", "设置和用量"),
             new Response("close", "结束对话"),
         }, key =>

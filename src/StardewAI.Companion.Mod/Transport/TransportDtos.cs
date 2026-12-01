@@ -885,9 +885,18 @@ public sealed record LifeProfilePatchDto(
 /// §1.5 life.memory.list (C#→Py).
 /// Requests the memory entry list.
 /// </summary>
+public sealed record DiaryQuery(
+    [property: JsonPropertyName("query")] string Query = "",
+    [property: JsonPropertyName("gameDate")] string GameDate = "",
+    [property: JsonPropertyName("offset")] int Offset = 0,
+    [property: JsonPropertyName("sourceRef")] string SourceRef = "",
+    [property: JsonPropertyName("view")] string View = "events"
+);
+
 public sealed record LifeMemoryListPayload(
     [property: JsonPropertyName("requestId")] string RequestId,
-    [property: JsonPropertyName("saveId")] string SaveId
+    [property: JsonPropertyName("saveId")] string SaveId,
+    [property: JsonPropertyName("journal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DiaryQuery? Journal = null
 );
 
 /// <summary>Single memory entry within <see cref="LifeMemoryStatePayload"/>.</summary>
@@ -897,7 +906,11 @@ public sealed record MemoryEntryDto(
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("source")] string Source,
     [property: JsonPropertyName("gameDate")] string GameDate,
-    [property: JsonPropertyName("createdAt")] string CreatedAt
+    [property: JsonPropertyName("createdAt")] string CreatedAt,
+    [property: JsonPropertyName("detail"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Detail = null,
+    [property: JsonPropertyName("sourceEventId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceEventId = null,
+    [property: JsonPropertyName("canWithdraw"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? CanWithdraw = null,
+    [property: JsonPropertyName("canCorrect"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? CanCorrect = null
 );
 
 /// <summary>
@@ -910,7 +923,9 @@ public sealed record LifeMemoryStatePayload(
     [property: JsonPropertyName("status")] string Status,
     [property: JsonPropertyName("memoryRevision")] int MemoryRevision,
     [property: JsonPropertyName("entries")] List<MemoryEntryDto> Entries,
-    [property: JsonPropertyName("reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null
+    [property: JsonPropertyName("reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
+    [property: JsonPropertyName("journal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Journal = false,
+    [property: JsonPropertyName("nextOffset"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? NextOffset = null
 );
 
 /// <summary>
@@ -924,7 +939,8 @@ public sealed record LifeMemoryEditPayload(
     [property: JsonPropertyName("op")] string Op,  // "add" | "correct" | "delete"
     [property: JsonPropertyName("id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Id = null,
     [property: JsonPropertyName("kind"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null,
-    [property: JsonPropertyName("text"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null
+    [property: JsonPropertyName("text"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null,
+    [property: JsonPropertyName("journal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DiaryQuery? Journal = null
 );
 
 /// <summary>

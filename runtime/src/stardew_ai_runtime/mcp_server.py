@@ -153,6 +153,16 @@ from stardew_ai_runtime.mcp_contract import (
     resolve_surface as resolve_surface,
 )
 from stardew_ai_runtime.mcp_native_tools import register_native_tools
+from stardew_ai_runtime.memory_archive import MemoryArchive
+from stardew_ai_runtime.memory_events import (
+    compact_diary_page,
+    content_id,
+    evidence_filter,
+    evidence_page,
+    record_event,
+    record_receipt,
+    source_provenance,
+)
 from stardew_ai_runtime.native_capabilities import CapabilityError, NativeCapabilityStore
 from stardew_ai_runtime.plan_executor import (
     PlanExecutor,
@@ -386,6 +396,27 @@ def create_mcp_server(
             if context["companion_id"] or not os.environ.get("STARDEW_LIFE_TURN_ID") or time.monotonic() >= deadline:
                 return context
             await asyncio.sleep(.05)
+
+    def memory_root():
+        return Path(getattr(sched, "run_dir", None) or run_dir or ".")
+
+    def effective_constraints(sid):
+        context = memory_context(sid)
+        scope = {"companion_id": context["companion_id"]}
+        return memory_for_run().effective_constraints(sid, **context, evidence_visible=evidence_filter(
+            MemoryArchive(memory_root()), sid, scope))
+
+    def project_revision(sid, goal, action):
+        values = asdict(goal)
+        context = memory_context(sid)
+        request = os.environ.get("STARDEW_LIFE_TURN_ID") or ""
+        snapshot = (getattr(sched, "latest_snapshot", None) or {}).get("payload")
+        record_event(memory_root(), sid, snapshot, event_id="goal:" + content_id(action, request, values),
+                     kind="project_revision", text=json.dumps({"action": action, "goal": goal.text,
+                     "project": values.get("project")}, ensure_ascii=False), goal_id=goal.id,
+                     request_id=request, companion_id=context["companion_id"], speaker="companion",
+                     details={"action": action, "status": goal.status})
+        return {"saveId": sid, "goal": values, "effectivePlayerConstraints": effective_constraints(sid)}
 
     async def execute_plan_operation(
         operation: str,
@@ -814,7 +845,9 @@ def create_mcp_server(
         overview = store.overview(sid, snapshot=payload if payload else None, game_date=game_date)
         overview["dueTodos"] = store.evaluate_todos(sid, snapshot=snapshot, game_date=game_date)
         overview["recoveryDecisions"] = decisions
-        return overview if detail or resolved_surface == "internal" else compact_work_overview(overview)
+        response = overview if detail or resolved_surface == "internal" else compact_work_overview(overview)
+        response["effectivePlayerConstraints"] = effective_constraints(sid)
+        return response
 
     @mcp.tool()
     async def request_player_decision(message: str, goal_id: str | None = None,
@@ -907,7 +940,7 @@ def create_mcp_server(
         try:
             if action == "list":
                 goals = store.list_goals(sid)
-                return {"saveId": sid, "goals": goals,
+                return {"saveId": sid, "goals": goals, "effectivePlayerConstraints": effective_constraints(sid),
                         "playerRequests": [{"goalId": g["id"], **request} for g in goals
                                            if (request := store.goal_player_request(sid, g["id"]))]}
             if action == "create":
@@ -936,7 +969,7 @@ def create_mcp_server(
                 )
                 if project is not None:
                     goal = store.revise_goal(sid, goal.id, project=project)
-                return {"saveId": sid, "goal": asdict(goal)}
+                return project_revision(sid, goal, action)
             if action in {"revise", "resume"}:
                 current = next((g for g in store.state(sid).goals if g.id == goal_id), None)
                 advisory = False
@@ -957,14 +990,14 @@ def create_mcp_server(
                     sid, goal_id or "", text=text, priority=priority, constraints=constraints, project=project,
                     status="active" if action == "resume" else None,
                 )
-                return {"saveId": sid, "goal": asdict(goal),
+                return {**project_revision(sid, goal, action),
                         "playerRequest": retain_feedback(goal),
                         "advisoryTextStoredAs": "project.reason" if advisory else None}
             if action == "pause":
                 goal = store.revise_goal(
                     sid, goal_id or "", status="paused"
                 )
-                return {"saveId": sid, "goal": asdict(goal),
+                return {**project_revision(sid, goal, action),
                         "playerRequest": store.goal_player_request(sid, goal.id)}
             if action in {"complete", "finish"}:
                 try:
@@ -986,11 +1019,11 @@ def create_mcp_server(
                                            "（preset 边界或玩家明确指令）；日常请记录进度并规划下一阶段，"
                                            "不要 complete 主目标。"}
                     raise
-                return {"saveId": sid, "goal": asdict(goal), "playerRequest": retain_feedback(goal),
+                return {**project_revision(sid, goal, action), "playerRequest": retain_feedback(goal),
                         "assessment": "model-reviewed; native log unchanged"}
             if action == "cancel":
                 goal = store.cancel_goal(sid, goal_id or "")
-                return {"saveId": sid, "goal": asdict(goal)}
+                return project_revision(sid, goal, action)
             raise WorkStateError(f"unsupported goal action '{action}'")
         except WorkStateError as ex:
             raise ToolError(str(ex)) from None
@@ -1521,15 +1554,40 @@ def create_mcp_server(
 
     async def save_companion_note(text: str, *, kind: str, scope: str | None, title: str = "",
                                   note_id: str | None = None, supersedes: list[str] | None = None,
-                                  valid_on: str | None = None) -> dict[str, Any]:
+                                  valid_on: str | None = None, intent: str | None = None,
+                                  source_event_id: str | None = None) -> dict[str, Any]:
         sid = await current_save_id()
         context = await ready_memory_context(sid)
         directory = Path(getattr(sched, "run_dir", None) or run_dir or ".") / "data"
         with cache_lock(directory / "life-turn.json"):
             assert_life_turn_current(allow_control=True, lease_locked=True)
             try:
+                archive = MemoryArchive(memory_root())
+                request = os.environ.get("STARDEW_LIFE_TURN_ID")
+                evidence_id = source_event_id or (request + ":player" if request else "")
+                provenance = source_provenance(archive, sid, context["companion_id"], evidence_id)
+                if source_event_id and not provenance:
+                    raise ToolError("MEMORY_SOURCE_NOT_FOUND")
+                source = archive.evidence(sid, evidence_id, companion_id=context["companion_id"]) if provenance else None
+                if not provenance:
+                    provenance = {"sourceSessionId": context["companion_id"], "sourceRequestId": request,
+                                  "gameDate": context["game_date"]}
+                def record_self_report(note_key):
+                    # Persist the companion's dated statement, without asserting a world observation.
+                    event_key = "note:" + note_key
+                    snapshot = (getattr(sched, "latest_snapshot", None) or {}).get("payload") or {}
+                    record_event(memory_root(), sid, snapshot, event_id=event_key, kind="companion_note",
+                                 text=text, companion_id=context["companion_id"], request_id=request,
+                                 speaker="companion")
+                    return source_provenance(archive, sid, context["companion_id"], event_key)
+
+                player_evidence = bool(source and not source["historical"] and
+                                       source["kind"] in {"player_chat", "player_choice", "player_edit", "correction"})
+                if intent in {"agreement", "standing", "preference"} and not player_evidence:
+                    raise ToolError("A standing player instruction requires the original player message")
                 status, result = memory_for_run().save_note(
-                    sid, text, **context, source="companion", kind=kind,
+                    sid, text, **context, source="companion", kind=kind, intent=intent, provenance=provenance,
+                    player_evidence=player_evidence, unlocated_origin=record_self_report,
                     scope=scope, title=title, note_id=note_id, supersedes=supersedes, valid_on=valid_on)
             except ValueError as ex:
                 raise ToolError(str(ex)) from None
@@ -1538,55 +1596,88 @@ def create_mcp_server(
 
     @mcp.tool()
     async def save_memory(text: str, scope: str | None = None, note_id: str | None = None,
-                          supersedes: list[str] | None = None, valid_on: str | None = None) -> dict[str, Any]:
-        """Remember a preference, agreement, experience or current understanding in natural language.
-
-        Preserve context: '雨天想一起去海边，今天先休息' is a note, not an action trigger.
-        scope describes where/when it applies, e.g. 长期约定 or 昨日整理后的箱子观察.
-        Omitted scope leaves applicability unspecified. Inventory/positions are dated
-        observations or handoff context; keep uncertain explanations as guesses.
-        For a single game day, valid_on is year:season:day (e.g. 1:spring:3).
-        Without valid_on the note remains available for recall; that is not a claim
-        that the recorded world state is still current. Reusable approaches use save_method.
-        To correct a note, pass its note_id and the updated text; supersedes replaces
-        a list of notes while retaining history. A temporary exception can be its own
-        note. Notes support reasoning and do not create work or prove world effects.
-        Updates preserve omitted scope/valid_on; valid_on='' removes a date restriction.
+                          supersedes: list[str] | None = None, valid_on: str | None = None,
+                          intent: Literal["agreement","preference","standing","observation"] | None = None,
+                          source_event_id: str | None = None) -> dict[str, Any]:
+        """Save a dated note. Use intent for a player's standing preference or agreement and
+        source_event_id for their words. Correct using note_id or supersedes; history is preserved.
+        scope describes applicability. valid_on takes year:season:day; omit to preserve it or
+        pass '' to remove it. Notes do not prove current world facts or schedule work.
         """
         return await save_companion_note(text, kind="memory", scope=scope, note_id=note_id,
-                                         supersedes=supersedes, valid_on=valid_on)
+                                         supersedes=supersedes, valid_on=valid_on, intent=intent,
+                                         source_event_id=source_event_id)
 
     @mcp.tool()
     async def save_method(title: str, text: str, scope: str | None = None,
-                          note_id: str | None = None, supersedes: list[str] | None = None) -> dict[str, Any]:
-        """Save a reusable learned method as a flexible skill note, not a scheduled script.
-
-        Describe when it helps, the useful approach and any actual experience.
-        Adapt it to the current world when reused. Player-specific destinations or
-        preferences belong in save_memory. Saving a method does not install code or
-        grant a missing SMAPI capability. Use note_id to improve an existing method.
+                          note_id: str | None = None, supersedes: list[str] | None = None,
+                          source_event_id: str | None = None) -> dict[str, Any]:
+        """Save a reusable method with its conditions and supporting event. Adapt it to current
+        observations; use note_id to revise it. Player preferences belong in save_memory.
         """
         return await save_companion_note(text, kind="method", scope=scope, title=title,
-                                         note_id=note_id, supersedes=supersedes)
+                                         note_id=note_id, supersedes=supersedes, source_event_id=source_event_id)
 
     @mcp.tool()
-    async def recall_memory(query: str = "", kind: Literal["memory", "method"] | None = None,
-                            note_id: str | None = None, offset: int = 0, limit: int = 12) -> dict[str, Any]:
-        """Recall this companion's relevant notes, learned methods and shared save memories.
+    async def link_experience(topic_id: str, text: str, relation: Literal[
+            "habit_support", "habit_counterexample", "invitation_cancelled", "invitation_allowed",
+            "commitment_made", "commitment_fulfilled", "commitment_cancelled"],
+            source_event_ids: Annotated[list[str], Field(min_length=1, max_length=16)]) -> dict[str, Any]:
+        """Associate an interpretation, counterexample or change of commitment with original diary evidence.
 
-        Use a topic such as 雨天 海边 or 收获整理; empty query returns recent notes.
-        note_id reads one complete note, including an older dated note when explicitly
-        requested. Notes carry their source/date/scope; current observations and the
-        player's latest words help interpret them. kind='method' finds learned skills.
-        Follow nextOffset for further results; a direct note_id reads the complete text.
+        Reuse the topic_id for later changes. A candidate habit is a suggestion subject to current
+        consent. A link never schedules an action. Raw records remain available for review.
         """
         sid = await current_save_id()
         context = await ready_memory_context(sid)
-        return {"saveId": sid, **memory_for_run().recall(
-            sid, query, **context, kind=kind, note_id=note_id, offset=offset, limit=limit)}
+        if not topic_id.strip() or not text.strip() or not context["companion_id"]:
+            raise ToolError("A topic, interpretation and bound companion are required")
+        refs = sorted(set(source_event_ids))
+        archive = MemoryArchive(memory_root())
+        scope = {"companion_id": context["companion_id"]}
+        with cache_lock(memory_root() / "data/life-turn.json"):
+            assert_life_turn_current(allow_control=True, lease_locked=True)
+            if not all(archive.evidence(sid, ref, **scope) for ref in refs):
+                raise ToolError("MEMORY_SOURCE_NOT_FOUND")
+            event_id = "annotation:" + content_id(context["companion_id"], topic_id, relation, text, refs)
+            archive.append(sid, event_id=event_id, game_date=context["game_date"], kind=relation,
+                           text=text, **scope, speaker="companion",
+                           details={"topicId": topic_id, "sourceEventIds": refs})
+        return {"eventId": event_id, **archive.growth(sid, **scope, topic_id=topic_id)}
 
     @mcp.tool()
-    async def forget_memory(note_id: str, reason: str = "") -> dict[str, Any]:
+    async def recall_memory(query: str = "", kind: Literal["memory", "method"] | None = None,
+                            note_id: str | None = None, offset: int = 0, limit: int = 12,
+                            view: Literal["notes","diary","evidence","season","growth"] = "notes",
+                            event_id: str = "", game_date: str = "", goal_id: str = "",
+                            location: str = "", include_history: bool = False) -> dict[str, Any]:
+        """Search notes or diary by topic/date. kind='method' finds methods; note_id reads a
+        complete version. view='evidence' follows an event_id, 'season' takes year:season, and
+        'growth' takes a topic ID. Continue at nextOffset or nextEvidenceOffset. All are history.
+        """
+        sid = await current_save_id()
+        context = await ready_memory_context(sid)
+        archive = MemoryArchive(memory_root())
+        scope = {"companion_id": context["companion_id"]}
+        if view != "notes":
+            if view == "evidence":
+                result = evidence_page(archive.evidence(sid, event_id, **scope), offset)
+            elif view == "season":
+                result = compact_diary_page(archive.season_review(sid, game_date, **scope,
+                    include_history=include_history, offset=offset, limit=min(limit, 12)))
+            elif view == "growth":
+                result = archive.growth(sid, **scope, topic_id=query, offset=offset, limit=limit)
+            else:
+                result = compact_diary_page(archive.diary(sid, query, game_date=game_date, current_date=context["game_date"],
+                                       goal_id=goal_id, location=location, include_history=include_history,
+                                       offset=offset, limit=min(limit, 12), **scope))
+            return {"saveId": sid, "sourceType": "历史日记", "isCurrentWorldState": False, **result}
+        return {"saveId": sid, **memory_for_run().recall(
+            sid, query, **context, kind=kind, note_id=note_id, offset=offset, limit=limit,
+            evidence_visible=evidence_filter(archive, sid, scope))}
+
+    @mcp.tool()
+    async def forget_memory(note_id: str, reason: str = "", withdraw_experience: bool = False) -> dict[str, Any]:
         """Withdraw a remembered note or learned method from future recall; keep its revision history."""
         sid = await current_save_id()
         context = await ready_memory_context(sid)
@@ -1594,8 +1685,22 @@ def create_mcp_server(
         with cache_lock(directory / "life-turn.json"):
             assert_life_turn_current(allow_control=True, lease_locked=True)
             try:
+                archive = MemoryArchive(memory_root())
+                if withdraw_experience:
+                    scope = {"companion_id": context["companion_id"]}
+                    if archive.evidence(sid, note_id, **scope):
+                        event_id = note_id
+                    else:
+                        rows = memory_for_run().recall(sid, note_id=note_id, **context)["results"]
+                        event_id = (rows[0].get("provenance") or {}).get("sourceEventId") if rows else None
+                    if not event_id:
+                        return {"saveId": sid, "status": "rejected", "reason": "MEMORY_SOURCE_NOT_FOUND"}
+                    withdrawn = archive.withdraw(sid, event_id, **scope)
+                    return {"saveId": sid, "status": "confirmed" if withdrawn else "rejected", "eventId": event_id}
+                request = os.environ.get("STARDEW_LIFE_TURN_ID")
                 status, result = memory_for_run().forget_note(
-                    sid, note_id, companion_id=context["companion_id"], reason=reason)
+                    sid, note_id, companion_id=context["companion_id"], reason=reason,
+                    provenance=source_provenance(archive, sid, context["companion_id"], request + ":player" if request else ""))
             except ValueError as ex:
                 raise ToolError(str(ex)) from None
         return {"status": status, "saveId": sid, **result}
@@ -2607,6 +2712,11 @@ def create_mcp_server(
         sched.await_terminal_results = True
         try:
             result = await native_tools[name](**{key: getattr(parsed, key) for key in type(parsed).model_fields})
+            if isinstance(result, dict) and result.get("commandId"):
+                record_receipt(memory_root(), sid, (getattr(sched, "latest_snapshot", None) or {}).get("payload"),
+                               name, result, goal_id=goal.id if goal else "", location=args.get("location_id", ""),
+                               companion_id=memory_context(sid)["companion_id"],
+                               request_id=(goal.amendment_id if goal else None) or turn_request or lease.get("requestId"))
             if goal and goal.amendment_id and isinstance(result, dict):
                 store.record_project_receipt(sid, goal.id, goal.amendment_id, name, result)
             if (name in {"place_items", "hoe_tiles", "clear_debris", "cut_grass", "chop_tree"}
@@ -2957,7 +3067,7 @@ def create_mcp_server(
                                            openWorldHint=tool.name in {"query_wiki", "call_capability"})
         tool.description = "Stardew Valley (SMAPI), current saved game. " + operation_description(tool, full=True)
         exempt = {"say_to_player", "answer_player_decision", "player_control", "request_player_decision", "begin_game_turn", "submit_plan", "remember_intent", "record_decision_note", "manage_goal", "manage_goals", "manage_plan", "manage_todo", "manage_todos", "manage_milestones", "manage_companion", "call_capability", "set_autonomy", "autonomy_status", "run_next_step", "dispatch_plan_operation", "reconcile_plan_command", "cancel_plan_command", "work_plan_overview"}
-        exempt.update({"save_memory", "save_method", "forget_memory", "develop_capability", "manage_capability", "prepare_capability_builder"})
+        exempt.update({"save_memory", "save_method", "forget_memory", "link_experience", "develop_capability", "manage_capability", "prepare_capability_builder"})
         if tool.name not in exempt and tool.name not in readonly and not tool.name.startswith(("query_", "get_", "list_", "discover_", "observe_")):
             tool.fn = protect_job(tool.name, tool.fn)
         if tool.name.startswith(("query_", "observe_")) and tool.name != "query_wiki":

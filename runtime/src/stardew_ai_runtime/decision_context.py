@@ -740,6 +740,9 @@ def _attach_companion_memory(
         }
     if not isinstance(memory, dict):
         return
+    for key in ("effectivePlayerConstraints", "historicalReferences", "sharedLifeTopics"):
+        if memory.get(key):
+            context[key] = memory[key]
     # Layered projection (fact / speculation / user constraint): a
     # scope-limited negative observation must stay labelled as speculation so
     # a later wider observation can supersede it — absence of evidence inside
@@ -838,6 +841,7 @@ _INCREMENTAL_SLICES = (
     "lastResult", "decision", "currentTask", "waitingConditions",
     "duePreparation", "anomalies", "blockedBranches", "plantingEvidence", "dayChoice",
     "lastSettledDay", "sharedMemory", "agreements", "preferences", "recentSharedEvents", "relevantNotes",
+    "effectivePlayerConstraints", "historicalReferences", "sharedLifeTopics",
 )
 
 

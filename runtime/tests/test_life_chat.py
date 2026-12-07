@@ -424,6 +424,71 @@ def test_life_memory_list_and_edit(tmp_path) -> None:
     asyncio.run(run())
 
 
+def test_f8_diary_links_revisions_and_keeps_player_words_after_withdrawal(tmp_path):
+    async def run():
+        bridge = _bridge(tmp_path)
+        bridge._current_game_day_key = "1:spring:7"
+        bridge._latest_snapshot_payload = {"world": {"timeOfDay": 910}}
+        ws = AsyncMock()
+
+        async def send(request, op=None, journal=None, **fields):
+            payload = dict(requestId=request, saveId="Save1", **fields)
+            if op:
+                payload["op"] = op
+            if journal is not None:
+                payload["journal"] = journal
+            await bridge._handle_life_message(ws, "life.memory.edit" if op else "life.memory.list",
+                                              {"payload": payload}, "Save1")
+            state = _sent_payloads(ws)[-1]["payload"]
+            assert state["status"] == "confirmed", state
+            return state["entries"]
+
+        added = await send("source", "add", kind="agreement", text="保留南边的树", expectedRevision=0)
+        old = added[0]["id"]
+        await send("change", "correct", {"view": "notes"}, id=old, text="保留东边的树")
+        current, = await send("find", journal={"view": "notes"})
+        versions = await send("versions", journal={"view": "versions", "sourceRef": current["id"]})
+        assert {row["text"] for row in versions} == {"保留南边的树", "保留东边的树"}
+        source, = await send("open", journal={"view": "evidence", "sourceRef": current["sourceEventId"]})
+        assert "910" in source["detail"] and source["text"] == "保留东边的树"
+        await send("hide", "delete", {"view": "notes"}, id=current["id"])
+        assert not await send("again", journal={"view": "notes"})
+        raw = await send("raw", journal={"view": "date", "gameDate": "1:spring:7"})
+        original = next(row for row in raw if row["text"] == "保留南边的树")
+        await send("withdraw-event", "delete", {"view": "events"}, id=original["id"])
+        assert not await send("hidden", journal={"view": "evidence", "sourceRef": original["id"]})
+        await send("another", "add", kind="agreement", text="保留果树", expectedRevision=3)
+        await send("hide-basis", "delete", {"view": "events"}, id="memory-edit:another")
+        assert not await send("legacy-list")
+        edited = await send("surviving", "add", kind="preference", text="多种春花", expectedRevision=4)
+        assert [item["text"] for item in edited] == ["多种春花"]
+
+    asyncio.run(run())
+
+
+def test_f8_season_opens_day_summary_then_original_receipt(tmp_path):
+    from stardew_ai_runtime.diary_bridge import diary_reply
+    from stardew_ai_runtime.memory_archive import MemoryArchive
+    bridge = _bridge(tmp_path)
+    archive = MemoryArchive(tmp_path)
+    day = "1:spring:7"
+    archive.append("Save1", event_id="a1", game_date=day, kind="action_receipt", action_id="command",
+                   text="清除树桩，实际完成二处", details={"completedCount": 2})
+    archive.maintain("Save1", day)
+
+    def query(view, **filters):
+        state = diary_reply(bridge, "life.memory.list", {"saveId": "Save1", "requestId": "r",
+                            "journal": {"view": view, **filters}}, "Save1")
+        return state.payload["entries"]
+
+    season, = query("date", gameDate="1:spring")
+    assert season["kind"] == "季度回顾"
+    summary, = query("day", sourceRef=season["sourceEventId"])
+    assert summary["kind"] == "当日概述"
+    original, = query("day-raw", sourceRef=summary["sourceEventId"])
+    assert original["id"] == "a1" and original["text"] == "清除树桩，实际完成二处"
+
+
 def test_life_chat_submit_invalid_payload_gets_failed_terminal(tmp_path) -> None:
     async def run() -> None:
         bridge = _bridge(tmp_path)

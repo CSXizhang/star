@@ -126,6 +126,7 @@ from stardew_ai_runtime.decision_context import (
     render_decision_context,
 )
 from stardew_ai_runtime.decision_policy import decision_policy
+from stardew_ai_runtime.diary_bridge import diary_reply, record_edit_source
 from stardew_ai_runtime.job_feedback import (
     compact_job_feedback,
     compact_task_feedback,
@@ -133,6 +134,8 @@ from stardew_ai_runtime.job_feedback import (
 )
 from stardew_ai_runtime.kimi_wire_usage import read_usage_since, wire_offset
 from stardew_ai_runtime.life_chat import LifeChatService
+from stardew_ai_runtime.memory_archive import MemoryArchive
+from stardew_ai_runtime.memory_events import evidence_filter, record_event
 from stardew_ai_runtime.owner_process import OwnerProcessGuard
 from stardew_ai_runtime.plan_executor import (
     DispatchDeferred,
@@ -1656,6 +1659,8 @@ class ChatBridge(TurnExecutionMixin):
         if active is not None and active is not asyncio.current_task():
             await asyncio.gather(active, return_exceptions=True)
         restore_game_load(self.run_dir, request)
+        MemoryArchive(self.run_dir).load_checkpoint(save_id, request["gameSessionId"], request["gameDate"],
+            checkpoint=json.loads(request["memoryCheckpoint"]) if request.get("memoryCheckpoint") else None)
         preserve_provider_sessions(self.run_dir, request, self._sessions, self._sessions_file)
         from .prompt_delivery import PromptDelivery
         delivery = PromptDelivery(self.run_dir / "prompt-delivery.json")
@@ -1805,6 +1810,7 @@ class ChatBridge(TurnExecutionMixin):
                         # next advance can settle.
                         if day_key != previous_day_key:
                             await self._settle_day_advance(active_save_id, world)
+                        self._schedule_diary_maintenance(active_save_id, day_key, tracked_tasks)
                     # Care can also generate a model reply. Keep the wire reader
                     # draining snapshots and controls while that reply is pending.
                     task = asyncio.create_task(self._snapshot_care_hooks(
@@ -1880,6 +1886,8 @@ class ChatBridge(TurnExecutionMixin):
                 else:
                     continue
                 if req_id and text.strip():
+                    if save_id == active_save_id and self._is_player_request(req_id):
+                        self._record_player_words(save_id, req_id, text)
                     task = asyncio.create_task(run_submit(req_id, text, save_id))
                     tracked_tasks.add(task)
                     task.add_done_callback(tracked_tasks.discard)
@@ -2348,21 +2356,75 @@ class ChatBridge(TurnExecutionMixin):
             "continuity": overview.get("continuity", {}),
         }
 
+    def _memory_archive_scope(self, save_id):
+        return {"companion_id": resolve_companion_id(
+            self.run_dir, save_id, provider=self.backend_name,
+            connection_source=getattr(self, "connection_source", "builtin"),
+            session_id=self.get_conversation_id(save_id))}
+
+    def _schedule_diary_maintenance(self, save_id, day, tracked):
+        if not self.run_dir or not save_id or not day or "unknown" in day:
+            return
+        task = getattr(self, "_diary_task", None)
+        if task and not task.done():
+            return
+        now = time.monotonic()
+        if day == getattr(self, "_diary_day", None) and now < getattr(self, "_diary_next", 0):
+            return
+        self._diary_day, self._diary_next = day, now + 15
+        from .diary_bridge import daily_limit
+        scope = self._memory_archive_scope(save_id)
+
+        def update():
+            archive = MemoryArchive(self.run_dir)
+            archive.backfill_reload(save_id, limit=32)
+            archive.maintain(save_id, day, **scope, daily_limit=daily_limit())
+
+        async def maintain():
+            try:
+                await asyncio.to_thread(update)
+            except Exception:
+                logger.exception("Diary maintenance deferred for %s", save_id)
+
+        self._diary_task = asyncio.create_task(maintain())
+        tracked.add(self._diary_task)
+        self._diary_task.add_done_callback(tracked.discard)
+
+    def _record_player_words(self, save_id, request_id, text, notice_id=None):
+        if self.run_dir and save_id and request_id and text.strip():
+            record_event(self.run_dir, save_id, self._latest_snapshot_payload,
+                         event_id=request_id + ":player", kind="player_choice" if notice_id else "player_chat",
+                         text=text, request_id=request_id, speaker="player",
+                         source_ref="decision:" + notice_id if notice_id else "",
+                         details={"noticeId": notice_id, "sourceSessionId": self._memory_archive_scope(save_id)["companion_id"]})
+
     def _recalled_memory(self, save_id: str | None, *, query: str = "") -> dict[str, Any] | None:
         """Recall farm experience for this partner without replacing its session."""
         if not save_id or self._memory_store is None:
             return None
         snapshot = self._latest_snapshot_payload or {}
         scene = {key: snapshot.get(key) for key in ("world", "player", "companion") if snapshot.get(key)}
-        return self._memory_store.render_for_context(
-            save_id,
-            companion_id=resolve_companion_id(
-                self.run_dir, save_id, provider=self.backend_name,
-                connection_source=getattr(self, "connection_source", "builtin"),
-                session_id=self.get_conversation_id(save_id)),
+        scope = self._memory_archive_scope(save_id)
+        archive = MemoryArchive(self.run_dir)
+        visible = evidence_filter(archive, save_id, scope)
+        memory = self._memory_store.render_for_context(
+            save_id, **scope, evidence_visible=visible,
             query=query + " " + json.dumps(scene, ensure_ascii=False),
             game_date=self._current_game_day_key or "",
         )
+        memory["effectivePlayerConstraints"] = self._memory_store.effective_constraints(
+            save_id, **scope, game_date=self._current_game_day_key or "", evidence_visible=visible)
+        if query.strip():
+            matches = archive.search(save_id, query[:320], **scope, limit=3,
+                                     current_date=self._current_game_day_key or "")["events"]
+            if matches:
+                memory["historicalReferences"] = [{key: row[key] for key in
+                    ("eventId", "gameDate", "kind", "location", "goalId") if row.get(key)} for row in matches]
+        topics = archive.growth(save_id, **scope, limit=6)["topics"]
+        if topics:
+            memory["sharedLifeTopics"] = [{key: row[key] for key in
+                ("topicId", "habitCandidate", "invitationAllowed", "commitmentState")} for row in topics]
+        return memory
 
     def _decision_context(self, save_id: str | None, *, origin: str = "chat", query: str = "") -> dict[str, Any]:
         """Compact live context for one decision, rebuilt from the latest snapshot.
@@ -2825,6 +2887,9 @@ class ChatBridge(TurnExecutionMixin):
                 await self._handle_life_chat_submit(ws, data, active_save_id)
                 return
             payload_data = data.get("payload") if isinstance(data.get("payload"), dict) else data
+            if msg_type in {"life.memory.list", "life.memory.edit"} and "journal" in payload_data:
+                await self._send_reply(ws, diary_reply(self, msg_type, payload_data, active_save_id))
+                return
             if msg_type == "life.profile.get":
                 payload = LifeProfileGetPayload.from_mapping(payload_data)
                 save_id = payload.save_id or str(active_save_id or "")
@@ -2864,11 +2929,7 @@ class ChatBridge(TurnExecutionMixin):
             elif msg_type == "life.memory.list":
                 payload = LifeMemoryListPayload.from_mapping(payload_data)
                 save_id = payload.save_id or str(active_save_id or "")
-                state = (
-                    self._memory_store.list(save_id)
-                    if self._memory_store is not None
-                    else {"memoryRevision": 0, "entries": []}
-                )
+                state = self._visible_memory_list(save_id)
                 await self._send_reply(ws, Envelope.create_life_memory_state(
                     self.instance_id, payload.request_id, save_id,
                     entries=list(state.get("entries") or []),
@@ -2916,7 +2977,7 @@ class ChatBridge(TurnExecutionMixin):
         elif msg_type in {"life.memory.list", "life.memory.edit"}:
             await self._send_reply(ws, Envelope.create_life_memory_state(
                 self.instance_id, request_id, save_id, entries=[],
-                memory_revision=self._memory_revision(save_id),
+                memory_revision=self._memory_revision(save_id), journal="journal" in payload_data,
                 status="failed", reason=error,
             ))
         elif msg_type == "life.milestones.get":
@@ -2931,6 +2992,13 @@ class ChatBridge(TurnExecutionMixin):
                 error=error,
             ))
 
+    def _visible_memory_list(self, save_id):
+        if self._memory_store is None:
+            return {"memoryRevision": 0, "entries": []}
+        scope = self._memory_archive_scope(save_id)
+        return self._memory_store.list(save_id, game_date=self._current_game_day_key or "",
+            evidence_visible=evidence_filter(MemoryArchive(self.run_dir), save_id, scope))
+
     def _apply_life_memory_edit(
         self, payload: LifeMemoryEditPayload, save_id: str
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]], int]:
@@ -2939,9 +3007,10 @@ class ChatBridge(TurnExecutionMixin):
         game_date = self._current_game_day_key or "unknown"
 
         def _state() -> tuple[list[dict[str, Any]], int]:
-            current = self._memory_store.list(save_id)
+            current = self._visible_memory_list(save_id)
             return list(current.get("entries") or []), int(current.get("memoryRevision") or 0)
 
+        provenance = record_edit_source(self, save_id, payload.request_id, payload.op, payload.text, payload.entry_id)
         if payload.op == "add":
             if not payload.kind:
                 entries, revision = _state()
@@ -2954,7 +3023,7 @@ class ChatBridge(TurnExecutionMixin):
             # agreement/preference→constraint).
             status, result = self._memory_store.add(
                 save_id, kind=payload.kind, text=payload.text, source="player",
-                game_date=game_date, expected_revision=payload.expected_revision,
+                game_date=game_date, expected_revision=payload.expected_revision, provenance=provenance,
                 category=getattr(payload, "category", None),
                 valid_from=getattr(payload, "valid_from", None),
                 valid_to=getattr(payload, "valid_to", None),
@@ -2964,14 +3033,14 @@ class ChatBridge(TurnExecutionMixin):
                 entries, revision = _state()
                 return "rejected", {"reason": "MISSING_ID"}, entries, revision
             status, result = self._memory_store.correct(
-                save_id, payload.entry_id, payload.text or "", payload.expected_revision
+                save_id, payload.entry_id, payload.text or "", payload.expected_revision, provenance=provenance
             )
         else:  # delete
             if not payload.entry_id:
                 entries, revision = _state()
                 return "rejected", {"reason": "MISSING_ID"}, entries, revision
             status, result = self._memory_store.delete(
-                save_id, payload.entry_id, payload.expected_revision
+                save_id, payload.entry_id, payload.expected_revision, provenance=provenance
             )
         entries, revision = _state()
         return status, result if isinstance(result, dict) else {}, entries, revision
@@ -3142,6 +3211,7 @@ class ChatBridge(TurnExecutionMixin):
             if not any(n.get("id") == payload.reply_to_notice_id for n in pending):
                 await self._send_life_error(ws, "life.chat.submit", data, save_id, "DECISION_NO_LONGER_PENDING")
                 return
+        self._record_player_words(save_id, payload.request_id, payload.text, payload.reply_to_notice_id)
         control = self._control_utterance(payload.text)
         if control:
             if self._work_store is not None:

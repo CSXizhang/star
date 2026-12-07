@@ -586,7 +586,11 @@ public sealed record MemoryEntrySnapshot(
     string Text,
     string Source,
     string GameDate,
-    string CreatedAt);
+    string CreatedAt,
+    string? Detail = null,
+    string? SourceEventId = null,
+    bool CanWithdraw = false,
+    bool CanCorrect = true);
 
 /// <summary>Snapshot of a single milestone preparation item from <c>life.milestones.state</c>.</summary>
 /// <param name="Key">Stable item key (e.g. <c>"buy-at-festival"</c>).</param>

@@ -844,6 +844,7 @@ public sealed partial class ModEntry : StardewModdingAPI.Mod
                     SaveId=nativeSaveId,NativePlayerId=Game1.player.UniqueMultiplayerID,
                     Conversation=CompanionConversationStore.Retain(_lifeMenuUiState.Conversation),
                     RuntimePartitions=CompanionSaveCheckpoint.CaptureRuntime(Helper.DirectoryPath,nativeSaveId),
+                    MemoryCheckpoint=CompanionSaveCheckpoint.CaptureMemory(Helper.DirectoryPath,nativeSaveId),
                     Actor=null, // Native SaveGame exclusively owns position, inventory and resources.
                 });
             return;
@@ -870,6 +871,7 @@ public sealed partial class ModEntry : StardewModdingAPI.Mod
                     Conversation = CompanionConversationStore.Retain(_lifeMenuUiState.Conversation),
                     Actor = _stateRepository?.LoadOrInitializeDefaults("companion-1"),
                     RuntimePartitions = CompanionSaveCheckpoint.CaptureRuntime(Helper.DirectoryPath, saveId),
+                    MemoryCheckpoint = CompanionSaveCheckpoint.CaptureMemory(Helper.DirectoryPath, saveId),
                 });
             }
         }
@@ -2157,7 +2159,8 @@ public sealed partial class ModEntry : StardewModdingAPI.Mod
             onRefreshMemory: DispatchMemoryListRefresh,
             onRefreshMilestones: DispatchLifeMilestonesRefresh,
             onMemoryEdit: (op, id, kind, text) => DispatchMemoryEdit(op, id, kind, text),
-            onOpenDirections: OpenLifeDirections);
+            onOpenDirections: OpenLifeDirections,
+            sendDiary: DispatchDiary);
 
         if (Game1.activeClickableMenu is CompanionLifeMenu memoryMenu)
         {
@@ -2276,6 +2279,24 @@ public sealed partial class ModEntry : StardewModdingAPI.Mod
     // -----------------------------------------------------------------------
     // Memory edit dispatch
     // -----------------------------------------------------------------------
+
+    private void DispatchDiary(string request, DiaryQuery query, string? op, string? id, string? text)
+    {
+        var server = _transportServer;
+        string save = Constants.SaveFolderName ?? Game1.uniqueIDForThisGame.ToString();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (server?.IsChatConnected == true && (op == null
+                    ? await server.SendLifeMemoryListAsync(new(request, save, query))
+                    : await server.SendLifeMemoryEditAsync(new(request, save, 0, op, id, Text: text, Journal: query))))
+                    return;
+            }
+            catch (Exception ex) { Monitor.Log($"Diary request failed: {ex.Message}", LogLevel.Warn); }
+            HandleLifeMemoryStateReceived(new(request, save, "failed", 0, new(), "本地伙伴服务未连接", true));
+        });
+    }
 
     private void DispatchMemoryListRefresh()
     {
@@ -2661,11 +2682,16 @@ public sealed partial class ModEntry : StardewModdingAPI.Mod
             string saveId = Constants.SaveFolderName ?? Game1.uniqueIDForThisGame.ToString();
             if (!string.Equals(state.SaveId, saveId, StringComparison.Ordinal)) return;
 
+            if (state.Journal)
+            {
+                (Game1.activeClickableMenu as CompanionLifeMenu)?.ReceiveDiary(state);
+                return;
+            }
             bool isEditReply = state.RequestId == _lifeMenuUiState.PendingMemoryEditRequestId;
             _lifeMenuUiState.ApplyMemoryState(
                 state.MemoryRevision,
                 state.Entries.Select(e => new Menus.MemoryEntrySnapshot(
-                    e.Id, e.Kind, e.Text, e.Source, e.GameDate, e.CreatedAt)),
+                    e.Id, e.Kind, e.Text, e.Source, e.GameDate, e.CreatedAt, e.Detail, e.SourceEventId)),
                 state.RequestId, state.Status, state.Reason);
             _companionDialogue?.ReceiveMemory(state.RequestId, state.Status);
             if (isEditReply && _lifeMenuUiState.MemoryEditFeedback != null)

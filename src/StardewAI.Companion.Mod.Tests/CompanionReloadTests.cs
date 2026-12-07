@@ -6,6 +6,30 @@ namespace StardewAI.Companion.Mod.Tests;
 public sealed class CompanionReloadTests
 {
     [Fact]
+    public void PublishLoadKeepsOnlyTheWatermarkCapturedAtSave()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "companion-watermark-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string save = "farm";
+            Assert.Null(CompanionSaveCheckpoint.CaptureMemory(directory, save));
+            string key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(save)));
+            string root = Directory.CreateDirectory(Path.Combine(directory, "data", "memory-watermarks")).FullName;
+            string path = Path.Combine(root, key + ".json");
+            const string original = "{\"saveId\":\"farm\",\"branchId\":\"spring\",\"sequence\":4,\"gameDate\":\"1:spring:3\"}";
+            File.WriteAllText(path, original);
+            var checkpoint = new CompanionSaveCheckpoint { SaveId = save, MemoryCheckpoint = CompanionSaveCheckpoint.CaptureMemory(directory, save) };
+            File.WriteAllText(path, original.Replace("farm", "another-save"));
+            Assert.Null(CompanionSaveCheckpoint.CaptureMemory(directory, save));
+            CompanionSaveCheckpoint.PublishLoad(directory, save, "fall-reload", "1:spring:4", checkpoint,
+                Array.Empty<CompanionConversationEntry>(), null);
+            using var wire = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "data", "game-load.json")));
+            Assert.Equal(original, wire.RootElement.GetProperty("memoryCheckpoint").GetString());
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void ReloadKeepsLatestDecisionAndOriginalPlayerReason()
     {
         var pending = new CompanionConversationEntry("n", "伙伴", "保留树吗？", "1:spring:1", false,

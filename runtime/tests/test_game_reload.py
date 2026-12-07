@@ -133,6 +133,26 @@ def test_bridge_reload_and_restart_keep_original_session_with_fresh_world(tmp_pa
     asyncio.run(scenario())
 
 
+def test_game_load_uses_saved_archive_sequence_for_same_day_world_evidence(tmp_path):
+    from stardew_ai_runtime.memory_archive import MemoryArchive
+    archive = MemoryArchive(tmp_path)
+    archive.load_checkpoint("farm", "before", "1:spring:2")
+    for number in (1, 2):
+        archive.append("farm", event_id=f"receipt-{number}", game_date="1:spring:2",
+                       kind="action_receipt", text=f"收获 {number}")
+        if number == 1:
+            watermark = archive.save_checkpoint("farm", "1:spring:2")
+    load = request(tmp_path)
+    load["memoryCheckpoint"] = json.dumps(watermark)
+    write(tmp_path / "data/game-load.json", load)
+    bridge = ChatBridge(run_dir=tmp_path, backend="fake", enable_plan_worker=False)
+    asyncio.run(bridge._prepare_game_load("farm", "new-session"))
+    assert [row["eventId"] for row in archive.diary("farm")["events"]] == ["receipt-1"]
+    assert archive.evidence("farm", "receipt-2")["historical"]
+    asyncio.run(bridge._prepare_game_load("farm", "new-session"))
+    assert len(archive.diary("farm", include_history=True)["events"]) == 2
+
+
 def test_reload_repairs_only_exact_linked_choices_without_replaying_work(tmp_path):
     import hashlib
 

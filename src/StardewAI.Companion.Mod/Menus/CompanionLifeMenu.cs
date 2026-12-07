@@ -103,6 +103,45 @@ public sealed class CompanionLifeMenu : IClickableMenu
     private string? _memoryDeletePendingId;   // delete is a two-step, explicitly confirmed action
     private string? _memoryCorrectPendingId;  // correct loads the entry text into the input box
     private string? _memorySelectedId;        // entry shown full-text in the detail strip
+    private readonly Action<string, DiaryQuery, string?, string?, string?>? _sendDiary;
+    private bool _journal;
+    private int _filter;
+    private static readonly string[] DiaryViews = { "events", "date", "notes", "usage" };
+    private static readonly string[] FilterLabels = { "主题", "日期 / 季节", "记忆版本", "用量" };
+    private DiaryQuery _query = new();
+    private string? _pendingDiary;
+    private string? _diaryFeedback;
+    private int? _nextOffset;
+    private List<MemoryEntrySnapshot> _diaryEntries = new();
+    private IReadOnlyList<MemoryEntrySnapshot> VisibleEntries => _journal ? _diaryEntries : _state.MemoryEntries;
+    private Rectangle DiaryTab => new(_memBackRect.Right + 8, _memBackRect.Y, 112, 30);
+    private Rectangle PreviousPage => new(DiaryTab.Right + 8, DiaryTab.Y, 68, 30);
+    private Rectangle NextPage => new(PreviousPage.Right + 4, DiaryTab.Y, 68, 30);
+    private Rectangle Revisions => new(NextPage.Right + 4, DiaryTab.Y, 64, 30);
+    private Rectangle SourceLink => new(Revisions.Right + 4, DiaryTab.Y, 64, 30);
+
+    private void RequestDiary(DiaryQuery query, string? op = null, string? id = null, string? text = null)
+    {
+        _query = query;
+        _pendingDiary = Guid.NewGuid().ToString("N");
+        _diaryFeedback = "正在读取…";
+        _diaryEntries.Clear();
+        _memorySelectedId = null;
+        _memoryScroll = 0;
+        _nextOffset = null;
+        _sendDiary?.Invoke(_pendingDiary, query, op, id, text);
+    }
+
+    public void ReceiveDiary(LifeMemoryStatePayload state)
+    {
+        if (!_journal || state.RequestId != _pendingDiary) return;
+        _pendingDiary = null;
+        _nextOffset = state.NextOffset;
+        _diaryFeedback = state.Status == "confirmed" ? null : state.Reason ?? "日记读取失败";
+        _diaryEntries = state.Entries.Select(e => new MemoryEntrySnapshot(e.Id, e.Kind, e.Text,
+            e.Source, e.GameDate, e.CreatedAt, e.Detail, e.SourceEventId, e.CanWithdraw == true, e.CanCorrect == true)).ToList();
+    }
+
     private int _memoryScroll;
     private int _memoryDetailScroll;
     private int _careScroll;
@@ -161,13 +200,15 @@ public sealed class CompanionLifeMenu : IClickableMenu
         Action onRefreshWork,
         Action onRefreshMemory,
         Action onRefreshMilestones,
-        Func<string, string?, string?, string?, bool> onMemoryEdit, Action? onOpenDirections = null)
+        Func<string, string?, string?, string?, bool> onMemoryEdit, Action? onOpenDirections = null,
+        Action<string, DiaryQuery, string?, string?, string?>? sendDiary = null)
         : base(
             Math.Max(0, (Game1.uiViewport.Width - 640) / 2),
             Math.Max(0, (Game1.uiViewport.Height - 500) / 2),
             Math.Min(640, Math.Max(480, Game1.uiViewport.Width - 32)),
             Math.Min(500, Math.Max(400, Game1.uiViewport.Height - 32)))
     {
+        _sendDiary = sendDiary;
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _onSubmitLifeChat = onSubmitLifeChat ?? throw new ArgumentNullException(nameof(onSubmitLifeChat));
         _onOpenCommandMenu = onOpenCommandMenu ?? throw new ArgumentNullException(nameof(onOpenCommandMenu));
@@ -556,6 +597,35 @@ public sealed class CompanionLifeMenu : IClickableMenu
             return;
         }
 
+        if (_memoryDeletePendingId == null && _sendDiary != null && DiaryTab.Contains(x, y))
+        {
+            _journal = !_journal;
+            _memorySelectedId = _memoryCorrectPendingId = null;
+            _memoryAddInput.Text = "";
+            _memoryScroll = 0;
+            if (_journal) RequestDiary(new());
+            else _onRefreshMemory();
+            return;
+        }
+        if (_pendingDiary != null && _journal) return;
+        var chosen = VisibleEntries.FirstOrDefault(e => e.Id == _memorySelectedId);
+        if (_memoryDeletePendingId == null && _memoryCorrectPendingId == null &&
+            SourceLink.Contains(x, y) && chosen?.SourceEventId is string source && source.Length > 0)
+        {
+            _journal = true;
+            RequestDiary(new(SourceRef: source, View: chosen.Kind switch { "季度回顾" => "day", "当日概述" => "day-raw", _ => "evidence" }));
+            return;
+        }
+        if (_journal && _memoryDeletePendingId == null && _memoryCorrectPendingId == null)
+        {
+            if (PreviousPage.Contains(x, y) && _query.Offset > 0)
+            { RequestDiary(_query with { Offset = Math.Max(0, _query.Offset - 12) }); return; }
+            if (NextPage.Contains(x, y) && _nextOffset is int next)
+            { RequestDiary(_query with { Offset = next }); return; }
+            if (Revisions.Contains(x, y) && _memorySelectedId != null)
+            { RequestDiary(new(SourceRef: _memorySelectedId, View: _query.View is "notes" or "versions" ? "versions" : "revisions")); return; }
+        }
+
         // Wait for the persisted edit response before accepting another change.
         if (_state.PendingMemoryEditRequestId != null) return;
 
@@ -564,7 +634,8 @@ public sealed class CompanionLifeMenu : IClickableMenu
         {
             if (_memConfirmYesRect.Contains(x, y))
             {
-                _onMemoryEdit("delete", _memoryDeletePendingId, null, null);
+                if (_journal) RequestDiary(_query, "delete", _memoryDeletePendingId);
+                else _onMemoryEdit("delete", _memoryDeletePendingId, null, null);
                 _memoryDeletePendingId = null;
                 _memorySelectedId = null;
             }
@@ -576,12 +647,12 @@ public sealed class CompanionLifeMenu : IClickableMenu
         }
 
         // Selected-entry detail strip: full text + correct/delete for this entry.
-        var selected = _state.MemoryEntries.FirstOrDefault(e => e.Id == _memorySelectedId);
+        var selected = VisibleEntries.FirstOrDefault(e => e.Id == _memorySelectedId);
         if (selected != null && MemDetailStripRect.Contains(x, y))
         {
-            if (selected.Source != "system")
+            if (_journal || selected.Source != "system")
             {
-                if (_memDetailCorrectRect.Contains(x, y))
+                if ((!_journal || selected.CanCorrect) && _memDetailCorrectRect.Contains(x, y))
                 {
                     _memoryCorrectPendingId = selected.Id;
                     _memoryDeletePendingId = null;
@@ -590,7 +661,7 @@ public sealed class CompanionLifeMenu : IClickableMenu
                     if (Game1.keyboardDispatcher != null)
                         Game1.keyboardDispatcher.Subscriber = _memoryAddInput;
                 }
-                else if (_memDetailDeleteRect.Contains(x, y))
+                else if ((!_journal || selected.CanWithdraw) && _memDetailDeleteRect.Contains(x, y))
                 {
                     _memoryDeletePendingId = selected.Id;
                     _memoryCorrectPendingId = null;
@@ -601,7 +672,8 @@ public sealed class CompanionLifeMenu : IClickableMenu
 
         if (_memAddKindRect.Contains(x, y))
         {
-            if (_memoryCorrectPendingId == null)
+            if (_journal && _memoryCorrectPendingId == null) _filter = (_filter + 1) % DiaryViews.Length;
+            else if (_memoryCorrectPendingId == null)
                 _memoryAddKind = _memoryAddKind == "preference" ? "agreement" : "preference";
             return;
         }
@@ -614,6 +686,18 @@ public sealed class CompanionLifeMenu : IClickableMenu
         if (_memAddSendRect.Contains(x, y))
         {
             string text = _memoryAddInput?.Text.Trim() ?? string.Empty;
+            if (_journal)
+            {
+                if (_memoryCorrectPendingId != null)
+                {
+                    if (text.Length == 0) return;
+                    RequestDiary(_query, "correct", _memoryCorrectPendingId, text);
+                    _memoryCorrectPendingId = null;
+                    _memoryAddInput!.Text = "";
+                }
+                else RequestDiary(_filter == 1 ? new(GameDate: text, View: "date") : new(Query: text, View: DiaryViews[_filter]));
+                return;
+            }
             if (!string.IsNullOrWhiteSpace(text))
             {
                 bool ok;
@@ -643,9 +727,9 @@ public sealed class CompanionLifeMenu : IClickableMenu
         // The list selects; editing lives in the separate detail panel.
         if (!MemoryListViewport.Contains(x, y)) return;
         int index = (y - MemoryListViewport.Y + _memoryScroll) / MemoryRowHeight;
-        if (index >= 0 && index < _state.MemoryEntries.Count)
+        if (index >= 0 && index < VisibleEntries.Count)
         {
-            _memorySelectedId = _state.MemoryEntries[index].Id;
+            _memorySelectedId = VisibleEntries[index].Id;
             _memoryDetailScroll = 0;
             _memoryScroll = Math.Clamp(_memoryScroll, 0, MaxMemScroll());
         }
@@ -657,15 +741,15 @@ public sealed class CompanionLifeMenu : IClickableMenu
 
     private int MaxMemScroll()
     {
-        int total = _state.MemoryEntries.Count * MemoryRowHeight;
+        int total = VisibleEntries.Count * MemoryRowHeight;
         return Math.Max(0, total - MemoryListViewport.Height);
     }
 
     private int MaxMemoryDetailScroll()
     {
-        var entry = _state.MemoryEntries.FirstOrDefault(e => e.Id == _memorySelectedId);
+        var entry = VisibleEntries.FirstOrDefault(e => e.Id == _memorySelectedId);
         if (entry == null) return 0;
-        string text = Game1.parseText(entry.Text, Game1.smallFont, MemoryDetailTextViewport.Width);
+        string text = Game1.parseText(entry.Detail ?? entry.Text, Game1.smallFont, MemoryDetailTextViewport.Width);
         return Math.Max(0, (int)Game1.smallFont.MeasureString(text).Y - MemoryDetailTextViewport.Height);
     }
 
@@ -833,19 +917,27 @@ public sealed class CompanionLifeMenu : IClickableMenu
 
     private void DrawMemoryPanel(SpriteBatch b)
     {
-        b.DrawString(Game1.dialogueFont, "记忆列表",
+        b.DrawString(Game1.dialogueFont, _journal ? "伙伴日记" : "偏好与约定",
             new Vector2(xPositionOnScreen + 24, yPositionOnScreen + 12), Game1.textColor);
 
-        if (_state.MemoryEditFeedback != null)
-            b.DrawString(Game1.smallFont, _state.MemoryEditFeedback,
+        if ((_journal ? _diaryFeedback : _state.MemoryEditFeedback) is string feedback)
+            b.DrawString(Game1.smallFont, feedback,
                 new Vector2(xPositionOnScreen + 210, yPositionOnScreen + 22), Color.DarkGreen);
 
         DrawButton(b, _memBackRect, "← 返回", Color.SlateGray,
             _memBackRect.Contains(Game1.getOldMouseX(), Game1.getOldMouseY()));
-        b.DrawString(Game1.smallFont, "点击条目查看全文",
-            new Vector2(_memBackRect.Right + 24, yPositionOnScreen + 52), Color.DimGray);
+        if (_sendDiary != null)
+            DrawButton(b, DiaryTab, _journal ? "偏好与约定" : "伙伴日记", Color.SaddleBrown, false);
+        if (_journal)
+        {
+            if (_query.Offset > 0) DrawButton(b, PreviousPage, "上一页", Color.SaddleBrown, false);
+            if (_nextOffset != null) DrawButton(b, NextPage, "下一页", Color.SaddleBrown, false);
+            if (_memorySelectedId != null && _query.View != "usage") DrawButton(b, Revisions, "修订", Color.SaddleBrown, false);
+        }
 
-        var entries = _state.MemoryEntries;
+        if (VisibleEntries.FirstOrDefault(e => e.Id == _memorySelectedId)?.SourceEventId is { Length: > 0 })
+            DrawButton(b, SourceLink, "依据", Color.SaddleBrown, false);
+        var entries = VisibleEntries;
         Rectangle list = MemoryListViewport;
         _memoryScroll = Math.Clamp(_memoryScroll, 0, MaxMemScroll());
         int ey = list.Y - _memoryScroll;
@@ -876,19 +968,19 @@ public sealed class CompanionLifeMenu : IClickableMenu
             _memoryDetailScroll = Math.Clamp(_memoryDetailScroll, 0, MaxMemoryDetailScroll());
             Rectangle textViewport = MemoryDetailTextViewport;
             ClippedSpriteText.Draw(b, Game1.smallFont,
-                Game1.parseText(selectedEntry.Text, Game1.smallFont, textViewport.Width),
+                Game1.parseText(selectedEntry.Detail ?? selectedEntry.Text, Game1.smallFont, textViewport.Width),
                 new Vector2(textViewport.X, textViewport.Y - _memoryDetailScroll), Game1.textColor, textViewport);
-            if (selectedEntry.Source != "system")
+            if (_journal || selectedEntry.Source != "system")
             {
                 int mx1 = Game1.getOldMouseX(), my1 = Game1.getOldMouseY();
-                DrawButton(b, _memDetailCorrectRect, "纠正", Color.SaddleBrown, _memDetailCorrectRect.Contains(mx1, my1));
-                DrawButton(b, _memDetailDeleteRect, "删除", Color.Firebrick, _memDetailDeleteRect.Contains(mx1, my1));
+                if (!_journal || selectedEntry.CanCorrect) DrawButton(b, _memDetailCorrectRect, "纠正", Color.SaddleBrown, _memDetailCorrectRect.Contains(mx1, my1));
+                if (!_journal || selectedEntry.CanWithdraw) DrawButton(b, _memDetailDeleteRect, _journal ? "撤下" : "删除", Color.Firebrick, _memDetailDeleteRect.Contains(mx1, my1));
             }
         }
 
         if (entries.Count == 0)
         {
-            b.DrawString(Game1.smallFont, "还没有任何记忆。可以在聊天中记下约定或偏好。",
+            b.DrawString(Game1.smallFont, _journal ? (_pendingDiary != null ? "" : "当前筛选没有记录。") : "还没有任何记忆。可以在聊天中记下约定或偏好。",
                 new Vector2(_memViewport.X + 4, _memViewport.Y + 4), Color.DimGray);
         }
 
@@ -898,7 +990,7 @@ public sealed class CompanionLifeMenu : IClickableMenu
             b.Draw(Game1.fadeToBlackRect,
                 new Rectangle(_memViewport.X, _memConfirmYesRect.Y - 2, _memViewport.Width, 36),
                 Color.Black * 0.75f);
-            b.DrawString(Game1.smallFont, "确定删除这条记忆？此操作不可撤销。",
+            b.DrawString(Game1.smallFont, _journal ? "撤下这段经历？聊天原文仍保留。" : "确定删除这条记忆？",
                 new Vector2(_memViewport.X + 4, _memConfirmYesRect.Y + 4), Color.White);
             int mx0 = Game1.getOldMouseX(), my0 = Game1.getOldMouseY();
             DrawButton(b, _memConfirmYesRect, "确认删除", Color.Firebrick,
@@ -910,13 +1002,13 @@ public sealed class CompanionLifeMenu : IClickableMenu
         // Add / correct memory input
         int mx = Game1.getOldMouseX(), my = Game1.getOldMouseY();
         bool correcting = _memoryCorrectPendingId != null;
-        b.DrawString(Game1.smallFont, correcting ? "纠正记忆：" : "新增：",
+        b.DrawString(Game1.smallFont, correcting ? "纠正记忆：" : _journal ? (_filter == 1 ? "年:季节:日 或 年:季节（如 1:spring）" : "主题或关键词，留空查看全部") : "新增：",
             new Vector2(xPositionOnScreen + 24, _memoryAddInput.Y - 24), Color.DimGray);
         _memoryAddInput.Draw(b);
         DrawButton(b, _memAddKindRect,
-            _memoryAddKind == "preference" ? "类型：偏好" : "类型：约定",
+            _journal ? FilterLabels[_filter] : _memoryAddKind == "preference" ? "类型：偏好" : "类型：约定",
             Color.SaddleBrown, !correcting && _memAddKindRect.Contains(mx, my));
-        DrawButton(b, _memAddSendRect, correcting ? "保存纠正" : "记下",
+        DrawButton(b, _memAddSendRect, correcting ? "保存纠正" : _journal ? "查询" : "记下",
             _state.PendingMemoryEditRequestId != null ? Color.Gray : Color.ForestGreen,
             _memAddSendRect.Contains(mx, my));
         if (correcting)

@@ -145,3 +145,94 @@ def test_clear_receipt_keeps_native_measurements_separate_from_targets(tmp_path,
         assert result["afterWork"]["ground"]["groundItems"] == []
 
     asyncio.run(run())
+
+
+def test_forget_experience_by_note_hides_standing_memory_and_its_diary_growth(tmp_path, mock_scheduler):
+    from stardew_ai_runtime.memory_archive import MemoryArchive
+
+    mock_scheduler.run_dir = str(tmp_path)
+    mock_scheduler.latest_snapshot = {"payload": {"world": {"year": 1, "season": "summer", "dayOfMonth": 4}}}
+    sid = "mock-save-123"
+    archive = MemoryArchive(tmp_path)
+    original = "共同给小提琴曲取名月光圆舞曲。"
+    archive.append(sid, event_id="music:player", game_date="1:summer:4", kind="player_chat",
+                   text=original, speaker="player", request_id="music")
+    archive.append(sid, event_id="other:player", game_date="1:summer:4", kind="player_chat",
+                   text="散步时遇到一只白猫。", speaker="player", request_id="other")
+
+    async def run():
+        server = create_mcp_server(run_dir=tmp_path, scheduler=mock_scheduler, surface="light")
+        async def remember(operation, **kwargs):
+            return (await server.call_tool("remember", {"entry": {operation: kwargs}}))[1]
+        async def recall(view):
+            return (await server.call_tool("consult", {"request": {"recall_memory": {"view": view}}}))[1]
+
+        saved = await remember("save_memory", text=original, intent="standing", source_event_id="music:player")
+        await remember("link_experience", topic_id="music", text="小提琴曲的命名", relation="commitment_made",
+                       source_event_ids=["music:player"])
+        assert original in json.dumps(await recall("notes"), ensure_ascii=False)
+        assert original in json.dumps(await recall("diary"), ensure_ascii=False)
+        assert "music:player" in json.dumps(await recall("growth"))
+        result = await remember("forget_memory", note_id=saved["note"]["id"], withdraw_experience=True)
+        assert result["status"] == "confirmed"
+        for view in ("notes", "diary", "growth"):
+            payload = json.dumps(await recall(view), ensure_ascii=False)
+            assert original not in payload and "music:player" not in payload
+        assert "other:player" in json.dumps(await recall("diary"))
+
+    asyncio.run(run())
+
+
+def test_source_free_method_is_a_branch_scoped_self_report(tmp_path, mock_scheduler):
+    from stardew_ai_runtime.memory_archive import MemoryArchive
+
+    mock_scheduler.run_dir = str(tmp_path)
+    mock_scheduler.latest_snapshot = {"payload": {"world": {"year": 1, "season": "spring", "dayOfMonth": 9}}}
+    archive = MemoryArchive(tmp_path)
+    sid = "mock-save-123"
+    archive.set_branch(sid, "original")
+    checkpoint = archive.save_checkpoint(sid, "1:spring:8")
+
+    async def run():
+        server = create_mcp_server(run_dir=tmp_path, scheduler=mock_scheduler, surface="light")
+        _, saved = await server.call_tool("remember", {"entry": {"save_method": {"title": "仓库",
+                           "text": "今天把工具放在门口的箱子里。"}}})
+        note = saved["note"]
+        kwargs = {"companion_id": note["companionId"]}
+        source = archive.evidence(sid, note["provenance"]["sourceEventId"], **kwargs)
+        assert source["kind"] == "companion_note" and source["branchId"] == "original"
+        archive.load_checkpoint(sid, "reloaded", "1:spring:8", checkpoint=checkpoint)
+        _, current = await server.call_tool("consult", {"request": {"recall_memory": {"kind": "method"}}})
+        assert current["results"] == []
+        _, past = await server.call_tool("consult", {"request": {"recall_memory": {"note_id": note["id"]}}})
+        assert past["results"][0]["status"] == "historical"
+
+    asyncio.run(run())
+
+
+def test_expired_source_cannot_be_replayed_as_new_standing_rule(tmp_path, mock_scheduler):
+    from stardew_ai_runtime.memory_archive import MemoryArchive
+
+    sid = "mock-save-123"
+    mock_scheduler.run_dir = str(tmp_path)
+    world = {"year": 1, "season": "summer", "dayOfMonth": 12}
+    mock_scheduler.latest_snapshot = {"payload": {"world": world}}
+    archive = MemoryArchive(tmp_path)
+    archive.append(sid, event_id="limited", game_date="1:summer:12", kind="player_chat",
+                   speaker="player", text="今天暂停修缮。")
+
+    async def run():
+        server = create_mcp_server(run_dir=tmp_path, scheduler=mock_scheduler, surface="light")
+        async def save(**kwargs):
+            return (await server.call_tool("remember", {"entry": {"save_memory": {
+                "intent": "agreement", "source_event_id": "limited", **kwargs}}}))[1]
+
+        assert (await save(text="今日暂停修缮", valid_on="1:summer:12"))["status"] == "confirmed"
+        assert (await save(text="无限期暂停修缮"))["reason"] == "PLAYER_EVIDENCE_OUTDATED"
+        world["dayOfMonth"] = 13
+        rejected = await save(text="从今以后暂停修缮。")
+        assert rejected["reason"] == "PLAYER_EVIDENCE_OUTDATED"
+        _, current = await server.call_tool("consult", {"request": {"recall_memory": {}}})
+        assert not current["results"]
+
+    asyncio.run(run())

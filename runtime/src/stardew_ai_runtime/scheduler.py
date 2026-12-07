@@ -894,6 +894,9 @@ class CompanionScheduler:
                     self._active_task.is_terminal = True
                     self._active_task = None
         self._settle_free_mode_purchase(str(client.save_id or "unknown-save"), command_id, payload)
+        if self.run_dir and client.save_id and payload.get("terminalState"):
+            from .memory_archive import MemoryArchive
+            MemoryArchive(self.run_dir).reconcile_receipt(client.save_id, command_id, payload)
         return payload
 
     def _autonomy_store(self) -> AutonomyController:

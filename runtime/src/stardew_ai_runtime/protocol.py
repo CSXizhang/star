@@ -1297,6 +1297,7 @@ class Envelope:
         status: str = "confirmed",
         reason: str | None = None,
         entry: Mapping[str, Any] | None = None,
+        journal: bool = False, next_offset: int | None = None,
     ) -> Envelope:
         """life.memory.state: response to list/edit (contract §1.5/§1.6)."""
         payload: dict[str, Any] = {
@@ -1305,6 +1306,10 @@ class Envelope:
             "memoryRevision": memory_revision,
             "status": status,
         }
+        if journal:
+            payload["journal"] = True
+            if next_offset is not None:
+                payload["nextOffset"] = next_offset
         if entries is not None:
             # Strip the internal dedup field; the wire field set is §1.5.
             payload["entries"] = [

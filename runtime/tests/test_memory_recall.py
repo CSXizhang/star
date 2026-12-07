@@ -79,3 +79,45 @@ def test_bulk_source_flags_match_individual_visibility_across_branch_and_withdra
         source = archive.evidence("farm", event, companion_id="A")
         assert bulk.get(event, (False, False)) == (
             bool(source and not source["historical"]), archive.withdrawn("farm", event, companion_id="A"))
+
+
+def test_degree_modifier_and_explicit_time_can_coexist_in_recall(tmp_path):
+    from stardew_ai_runtime.memory_archive import MemoryArchive
+    from stardew_ai_runtime.memory_events import evidence_filter
+
+    archive = MemoryArchive(tmp_path)
+    store = CompanionMemoryStore(tmp_path / "memory.json")
+    for event, clock in (("morning", 820), ("afternoon", 1330)):
+        archive.append("theatre", event_id=event, game_date="1:fall:4", kind="player_chat",
+                       text="排练厅的钢琴声需要调低。", speaker="player", details={"gameTime": clock})
+        store.save_note("theatre", "排练厅的钢琴声需要调低。", companion_id="A", game_date="1:fall:4",
+                        provenance={"sourceEventId": event, "gameTime": clock})
+    scope = {"companion_id": "A"}
+    for query, expected in (("把钢琴声调轻一点", ["afternoon", "morning"]),
+                            ("调轻一点，下午一点半的钢琴声", ["afternoon"]),
+                            ("凌晨一点钟的钢琴声", [])):
+        recalled = store.recall("theatre", query, **scope, evidence_visible=evidence_filter(archive, "theatre", scope))
+        assert [row["provenance"]["sourceEventId"] for row in recalled["results"]] == expected
+        assert [row["eventId"] for row in archive.search("theatre", query)["events"]] == expected
+
+
+def test_reference_to_prior_terms_uses_current_agreements_without_matching_unrelated_subject(tmp_path):
+    from stardew_ai_runtime.memory_archive import MemoryArchive
+
+    store = CompanionMemoryStore(tmp_path / "memory.json")
+    _, old = store.save_note("music", "散场后关掉话筒", companion_id="A", intent="agreement")
+    store.save_note("music", "约定散场后关掉音箱", companion_id="A", note_id=old["note"]["id"])
+    store.save_note("music", "后台的门开着", companion_id="A", intent="observation")
+    store.save_note("music", "喜欢后台的海报", companion_id="A", intent="preference")
+    store.save_note("music", "先给钢琴调音", companion_id="B", intent="agreement")
+    found = store.recall("music", "照咱俩之前讲好的办", companion_id="A")
+    assert [r["text"] for r in found["results"]] == ["约定散场后关掉音箱"]
+    assert not store.recall("music", "按上次约定，把咖啡豆磨细", companion_id="A")["results"]
+
+    archive = MemoryArchive(tmp_path)
+    for event, kind in (("player", "player_chat"), ("plan", "project_revision")):
+        archive.append("music", event_id=event, kind=kind, game_date="1:fall:4", text="音箱断电")
+    assert archive.search("music", "按上次约定，音箱如何处理")["events"][0]["eventId"] == "player"
+    archive.append("music", event_id="terms", kind="player_chat", game_date="1:fall:5",
+                   text="咱俩商定了，下次彩排提前半小时。")
+    assert archive.search("music", "照上次说好的办")["events"][0]["eventId"] == "terms"

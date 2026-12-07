@@ -416,7 +416,8 @@ class MemoryArchive:
             candidate_join = "JOIN (SELECT DISTINCT sequence FROM hits) h ON h.sequence=e.sequence"
         candidates = (f"SELECT e.sequence,{_CURRENT} AS isCurrent,e.gameDate,"
                       "json_extract(e.details,'$.gameTime') AS gameTime,e.requestId,e.goalId,e.actionId,"
-                      "e.eventId,e.kind IN ('agreement','preference') AS agreement "
+                      "e.eventId,e.kind IN ('agreement','preference') AS agreement, "
+                      "e.kind IN ('player_chat','player_choice','player_edit') AS playerOrigin "
                       f"FROM events e {candidate_join} WHERE " + " AND ".join(criteria)
                       + " AND matches_calendar(e.gameDate,gameTime)")
         ctes.append("c AS MATERIALIZED (" + candidates + ")")
@@ -435,7 +436,7 @@ class MemoryArchive:
         exact = " OR ".join(f"(c.{k}!='' AND instr(?,c.{k})>0)"
                             for k in ("requestId", "goalId", "actionId", "eventId"))
         statement = ("WITH " + ",".join(ctes) + " SELECT c.sequence,c.isCurrent FROM c" + score_join
-                     + f" ORDER BY ({exact}) DESC,(? AND c.agreement) DESC,{score} DESC,c.agreement DESC,"
+                     + f" ORDER BY ({exact}) DESC,(? AND (c.agreement OR c.playerOrigin)) DESC,{score} DESC,c.agreement DESC,"
                      + f"COALESCE(archive_day(c.gameDate),-1) {direction},"
                      + f"COALESCE(CAST(c.gameTime AS INT),-1) {direction},c.sequence {direction} LIMIT ? OFFSET ?")
         identities = conn.execute(statement, (*bindings, query, query, query, query,

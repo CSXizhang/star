@@ -8,7 +8,7 @@ NUM = r"(?:[0-9]+|[零一二两三四五六七八九十]+)"
 SEASON = rf"[春夏秋冬](?:天|季|末|初|中旬|(?=第?{NUM}[日天号]|$))"
 DATE = re.compile(rf"(?:(?:第?({NUM})年|((?:今|去|前|明)年))\s*)?({SEASON})?\s*(?:第?({NUM})[日天号])?")
 REL = re.compile(r"前天|昨天|昨日|今天|今日|明天|后天|(?:上上|上|本|这|下)(?:一?个|一)?季(?:节)?(?:末|初|中旬)?")
-FILLER = re.compile(r"第一次|最早|最初|上一次|上次|最近一次|最近|最后一次|最新|还记得|记不记得|能不能|是什么|有什么|怎么说|那时候|的时候|关于|我们|之前|当时|后来|现在|请问|说过|记得|什么|一下|在|从|把|是不是|有没有|发生|哪些|的|了|吗|呢|啊")
+FILLER = re.compile(r"第一次|最早|最初|上一次|上次|最近一次|最近|最后一次|最新|还记得|记不记得|能不能|是什么|有什么|怎么说|那时候|的时候|关于|我们|之前|当时|后来|现在|请问|说过|记得|什么|一点|一下|在|从|把|是不是|有没有|发生|哪些|的|了|吗|呢|啊")
 
 
 def number(token):
@@ -104,15 +104,25 @@ DAY_PERIOD = re.compile("|".join(PERIODS))
 
 
 def _clock(topic):
-    match = CLOCK.search(topic)
-    if match:
+    for match in CLOCK.finditer(topic):
+        # 一点 also marks degree or quantity. Only an explicit time cue makes
+        # the bare form a clock filter; a later unambiguous clock may still follow.
+        end = match.end()
+        if match[0].strip() == "一点":
+            prefix, suffix = topic[:match.start()].rstrip(), topic[end:].lstrip()
+            cue = (not prefix and not suffix or prefix.endswith(("在", "于", "从", "到"))
+                   or suffix.startswith(("钟", "整", "半", "前", "后", "左右", "的时候")))
+            if not cue:
+                continue
+        if topic[end:].startswith("钟"):
+            end += 1
         period, hh, mm, unit = match.groups()
         hour = number(hh)
         if period in {"下午", "傍晚", "晚上", "中午"} and hour < 12:
             hour += 12
         minute = 30 if unit == "半" else number(mm) if mm else 0
         start = hour * 100 + minute
-        return (start, start if mm or unit == "半" else start + 59), topic[:match.start()] + " " + topic[match.end():]
+        return (start, start if mm or unit == "半" else start + 59), topic[:match.start()] + " " + topic[end:]
     match = DAY_PERIOD.search(topic)
     if match:
         return PERIODS[match[0]], topic[:match.start()] + " " + topic[match.end():]
@@ -159,27 +169,59 @@ def index_terms(text):
     return words
 
 
+# Resolve a reference to an existing instruction through its stored type. A
+# topical continuation must still match its subject; the word “约定” alone is
+# not evidence that an unrelated rule applies.
+_RULE_WORDS = ("约定", "约好", "说好", "讲好", "商量好", "商定", "谈妥", "老规矩")
+_RULE_TERMS = frozenset().union(*(index_terms(phrase) for phrase in _RULE_WORDS))
+_PRIOR_RULE = re.compile(
+    r"^(?:那就|就|请|还是|仍然)?(?:按照?|依照?|照着?|遵照)"
+    r"(?:我们|咱们|咱俩|双方)?(?:上次|之前|先前|以前|当初|原先|原来)?的?"
+    rf"(?:{'|'.join(_RULE_WORDS)})(?:了|过)?的?")
+_RULE_ONLY = re.compile(r"(?:来|办|做|执行|继续|安排)?(?:吧|就行|就好)?[。！？!?]*")
+
+
+def _rule_topic(topic):
+    topic = topic.strip()
+    reference = _PRIOR_RULE.match(topic)
+    if not reference:
+        return topic, False
+    subject = topic[reference.end():].strip(" ，,；;。")
+    return subject, bool(_RULE_ONLY.fullmatch(subject))
+
+
 def query_terms(query, game_date=""):
     _, topic = _calendar(query, game_date)
     _, topic = _clock(topic)
-    return index_terms(FILLER.sub(" ", topic))
+    topic, rule_only = _rule_topic(topic)
+    # Diary events are prose. A bare reference can search the original wording,
+    # while stored instructions below are selected by structured kind/intent.
+    return _RULE_TERMS if rule_only else index_terms(FILLER.sub(" ", topic))
 
 
 def rank_intent(query):
     earliest = any(word in query for word in ("第一次", "最早", "最初"))
     asks_instruction = any(word in query for word in ("约定", "要求", "偏好", "规矩", "说好", "以后"))
-    return earliest, asks_instruction
+    return earliest, asks_instruction or bool(_PRIOR_RULE.match(query.strip()))
+
+
+def _agreement(row):
+    return (row.get("kind") == "agreement" or row.get("category") == "constraint"
+            or row.get("intent") in {"standing", "agreement"})
 
 
 def rank_records(rows, query, *, game_date=""):
     """Return matching rows across stores, with deterministic recency tie breaking."""
     parts, topic = _calendar(query, game_date)
     hours, topic = _clock(topic)
-    terms = index_terms(FILLER.sub(" ", topic))
+    topic, rule_only = _rule_topic(topic)
+    terms = set() if rule_only else index_terms(FILLER.sub(" ", topic))
     earliest, asks_instruction = rank_intent(query)
     prepared = []
     frequencies = Counter()
     for row in rows:
+        if rule_only and not _agreement(row):
+            continue
         if not _matches(parts, row.get("gameDate")):
             continue
         if hours:
@@ -203,8 +245,7 @@ def rank_records(rows, query, *, game_date=""):
         if terms and not overlap:
             continue
         score = sum(math.log1p(len(prepared) / frequencies[t]) for t in sorted(overlap))
-        agreement = (row.get("kind") in {"agreement", "preference"} or row.get("category") == "constraint"
-                     or row.get("intent") in {"standing", "preference", "agreement"})
+        agreement = _agreement(row) or "preference" in (row.get("kind"), row.get("intent"))
         exact = any(str(row.get(key)) in query for key in ("requestId", "goalId", "actionId", "eventId", "id")
                     if row.get(key))
         day = day_number(row.get("gameDate"))

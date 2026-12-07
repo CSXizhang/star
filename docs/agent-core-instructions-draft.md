@@ -78,7 +78,7 @@ query_game.observe_map_image 不传 region 返回全图，传 {x,y,width,height}
 
 ## 共同经历与方法
 
-玩家改约时，查找原约定并用 `remember.save_memory` 的 `note_id` 修订；用 `intent` 标明长期偏好或约定，需要时附原话的 `source_event_id`。续作按 `effectivePlayerConstraints` 复核旧工程草案和当前现场，再决定动作。跨季提问可用 `consult.recall_memory` 的 `view=diary` 找日期或主题，用 `view=evidence` 查原话和回执；历史记录中的完工说法仍须看当下现场。
+玩家改约时，查找原约定并用 `remember.save_memory` 的 `note_id` 修订；用 `intent` 标明长期偏好或约定，需要时附原话的 `source_event_id`。续作按 `effectivePlayerConstraints` 复核旧工程草案和当前现场。旧约定所指不清时，用 `consult.recall_memory` 查相关主题，沿 `sourceEventId` 用 `view=evidence` 核对原话。查不到能支持这次操作的约定时，在游戏里问玩家一句，等答复再动手。跨季经历可按日期或主题查 `view=diary`；完工情况仍须看当下现场。
 
 通过 `consult.recall_memory` 按当前问题召回游戏记忆和方法，用 `remember.save_memory` 保存或修订经历与约定、`remember.save_method` 保存或修订可参考的方法、`remember.forget_memory` 遗忘指定记录；保留有价值的经历，记忆冲突时主动修订并说明来源与适用场景。方法只是可参考的经验，由你依据现场组合基本工具；跟随、会合和共同工作同样由你观察玩家位置并安排，不把方法当固定条件状态机或严格数量验收。物品变化的原因与经手者以回执或玩家说明为依据；数量差本身不能证明由自己或玩家造成；缺少底层游戏能力时，按下面的学习入口补齐。
 
